@@ -118,7 +118,10 @@ Write-Host "Owner ID:             $RunOwnerId"
 Write-Host "CLI:                  $Cli"
 Write-Host "Note: Normal player permissions and bundled pristine files are never modified."
 
-$syncArgs = if ($WatchLive) { @("-SkipCliSync") } else { @() }
+$syncParams = @{}
+if ($WatchLive) {
+    $syncParams["SkipCliSync"] = $true
+}
 
 & $ShopTestPs1 -Action setup -WorkDir $WorkDir -OperatorDir $OperatorDir -Cli $Cli -OwnerId $RunOwnerId
 
@@ -127,16 +130,16 @@ Pause-Step "Step 1: Launch Forma against '$WorkDir\experience' (operator root '$
 & $ShopTestPs1 -Action grant-permission -WorkDir $WorkDir -OperatorDir $OperatorDir
 Pause-Step "Step 2: Run /quote cap (expect 'Quote: cap costs 10', 1 display, 1 expiration 'Quote expired: cap') AND /quote boots (expect 'Quote: boots costs 25', 1 display, 1 expiration 'Quote expired: boots')."
 
-& $ShopTestPs1 -Action price-12 -WorkDir $WorkDir -Cli $Cli @syncArgs
+& $ShopTestPs1 -Action price-12 -WorkDir $WorkDir -Cli $Cli @syncParams
 Pause-Step "Step 3: After reload, run /quote cap (expect 'Quote: cap costs 12', 1 display, 1 expiration) and /quote boots (still 'Quote: boots costs 25')."
 
-& $ShopTestPs1 -Action startup-failure -WorkDir $WorkDir -Cli $Cli @syncArgs
+& $ShopTestPs1 -Action startup-failure -WorkDir $WorkDir -Cli $Cli @syncParams
 Pause-Step "Step 4: Reload demo.catalog. Expect failure 'Intentional catalog startup failure'; live reload retains the prior working generation (price 12)."
 
-& $ShopTestPs1 -Action price-14 -WorkDir $WorkDir -Cli $Cli @syncArgs
+& $ShopTestPs1 -Action price-14 -WorkDir $WorkDir -Cli $Cli @syncParams
 Pause-Step "Step 5: Reload demo.catalog and run /quote cap (expect 'Quote: cap costs 14', 1 display, 1 expiration)."
 
-& $ShopTestPs1 -Action rapid-edits -WorkDir $WorkDir -Cli $Cli -DelayMs 25 @syncArgs
+& $ShopTestPs1 -Action rapid-edits -WorkDir $WorkDir -Cli $Cli -DelayMs 25 @syncParams
 Pause-Step "Step 6: After rapid edits (15 -> 16) settle, run /quote cap ONCE and wait 2s. Assert 1 command, 1 response ('Quote: cap costs 16'), 1 display, 1 expiration, and NO price-15 log."
 
 & $ShopTestPs1 -Action remove-dependency -WorkDir $WorkDir -Cli $Cli -Mode edge

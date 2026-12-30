@@ -12,8 +12,9 @@
     - Never bundles production credentials or grants unrequested resource capabilities.
 #>
 param(
-    [Parameter(Mandatory = $true)]
+    [Parameter(Mandatory = $false)]
     [ValidateSet(
+        "",
         "setup",
         "grant-permission",
         "revoke-permission",
@@ -26,7 +27,7 @@ param(
         "cleanup",
         "verify-offline"
     )]
-    [string]$Action,
+    [string]$Action = "",
 
     [Parameter(Mandatory = $false)]
     [string]$WorkDir = "",
@@ -122,12 +123,12 @@ function Get-ProtectedProfileRoots {
         $roots.Add((Join-Path (Join-Path $homeDir "AppData") "Local"))
         $roots.Add((Join-Path (Join-Path $homeDir "AppData") "Roaming"))
     }
-    return @($roots)
+    return ,([string[]]$roots.ToArray())
 }
 
 function Test-IsProtectedProfilePath([string]$PathValue) {
     $full = Normalize-FullPath $PathValue
-    foreach ($protected in (Get-ProtectedProfileRoots)) {
+    foreach ($protected in @(Get-ProtectedProfileRoots)) {
         if (Test-PathIsWithin $full $protected) {
             return $true
         }
@@ -327,24 +328,68 @@ function Remove-OwnedWorkspace([string]$DirPath, [string]$PristineSource, [strin
     return $false
 }
 
-function Write-PermissionsAtomic([string]$TargetOpDir, [string[]]$AllowList, [string[]]$DenyList) {
-    foreach ($entry in @($AllowList) + @($DenyList)) {
-        if ($entry -notmatch $PermissionRegex) {
+function Write-PermissionsAtomic {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$TargetOpDir,
+
+        [AllowEmptyCollection()]
+        [AllowNull()]
+        [string[]]$AllowList = @(),
+
+        [AllowEmptyCollection()]
+        [AllowNull()]
+        [string[]]$DenyList = @()
+    )
+
+    if ($null -eq $AllowList -or $null -eq $DenyList) {
+        throw "AllowList and DenyList must be string arrays, not null."
+    }
+
+    $allowSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    $denySet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+
+    foreach ($entry in $AllowList) {
+        if ($null -eq $entry -or $entry -cnotmatch $PermissionRegex) {
             throw "Invalid permission name '$entry'."
         }
+        if (-not $allowSet.Add($entry)) {
+            throw "Duplicate entries are forbidden in permissions.json: '$entry'."
+        }
     }
-    $allowUnique = @($AllowList | Select-Object -Unique)
-    $denyUnique = @($DenyList | Select-Object -Unique)
-    if ($allowUnique.Count -ne @($AllowList).Count -or $denyUnique.Count -ne @($DenyList).Count) {
-        throw "Duplicate entries are forbidden in permissions.json."
+    foreach ($entry in $DenyList) {
+        if ($null -eq $entry -or $entry -cnotmatch $PermissionRegex) {
+            throw "Invalid permission name '$entry'."
+        }
+        if (-not $denySet.Add($entry)) {
+            throw "Duplicate entries are forbidden in permissions.json: '$entry'."
+        }
     }
 
     if (-not (Test-Path -LiteralPath $TargetOpDir)) {
         [System.IO.Directory]::CreateDirectory($TargetOpDir) | Out-Null
     }
 
-    $allowJson = if ($allowUnique.Count -eq 0) { "[]" } else { "[" + (($allowUnique | ForEach-Object { "`"$_`"" }) -join ", ") + "]" }
-    $denyJson = if ($denyUnique.Count -eq 0) { "[]" } else { "[" + (($denyUnique | ForEach-Object { "`"$_`"" }) -join ", ") + "]" }
+    if ($AllowList.Count -eq 0) {
+        $allowJson = "[]"
+    } else {
+        $allowQuoted = New-Object System.Collections.Generic.List[string]
+        foreach ($entry in $AllowList) {
+            $allowQuoted.Add("`"$entry`"")
+        }
+        $allowJson = "[" + ($allowQuoted -join ", ") + "]"
+    }
+
+    if ($DenyList.Count -eq 0) {
+        $denyJson = "[]"
+    } else {
+        $denyQuoted = New-Object System.Collections.Generic.List[string]
+        foreach ($entry in $DenyList) {
+            $denyQuoted.Add("`"$entry`"")
+        }
+        $denyJson = "[" + ($denyQuoted -join ", ") + "]"
+    }
+
     $json = "{`n  `"version`": 1,`n  `"allow`": $allowJson,`n  `"deny`": $denyJson`n}`n"
 
     $dest = Join-Path $TargetOpDir "permissions.json"
@@ -525,6 +570,13 @@ function Sync-IsolatedExperience([string]$ExpDir, [string]$DataDir, [bool]$Graph
     }
 }
 
+if ($MyInvocation.InvocationName -eq ".") {
+    return
+}
+if ([string]::IsNullOrWhiteSpace($Action)) {
+    throw "Missing required parameter -Action."
+}
+
 $PristineSource = Resolve-SourceExperience
 
 if ($Action -eq "verify-offline") {
@@ -560,7 +612,7 @@ if ($Action -eq "verify-offline") {
         & $self -Action grant-permission -WorkDir $ownedWork
         $permPath = Join-Path (Join-Path $ownedWork "operator") "permissions.json"
         $permDoc = Get-Content -LiteralPath $permPath -Raw | ConvertFrom-Json
-        if ($permDoc.version -ne 1 -or ($permDoc.allow -join ",") -ne $PermissionName -or $permDoc.deny.Count -ne 0) {
+        if ($permDoc.version -ne 1 -or @($permDoc.allow).Count -ne 1 -or $permDoc.allow[0] -ne $PermissionName -or @($permDoc.deny).Count -ne 0) {
             throw "Unexpected permissions.json after grant-permission"
         }
 
@@ -590,10 +642,15 @@ if ($Action -eq "verify-offline") {
 
         & $self -Action remove-dependency -WorkDir $ownedWork -Cli $Cli -Mode edge
         & $self -Action remove-dependency -WorkDir $ownedWork -Cli $Cli -Mode absent
+        & $self -Action revoke-permission -WorkDir $ownedWork
+        $revokedNormal = Get-Content -LiteralPath $permPath -Raw | ConvertFrom-Json
+        if ($revokedNormal.version -ne 1 -or @($revokedNormal.allow).Count -ne 0 -or @($revokedNormal.deny).Count -ne 0) {
+            throw "Unexpected permissions.json after normal revoke-permission"
+        }
         & $self -Action revoke-permission -WorkDir $ownedWork -ExplicitDeny
         $revokedDoc = Get-Content -LiteralPath $permPath -Raw | ConvertFrom-Json
-        if ($revokedDoc.allow.Count -ne 0 -or ($revokedDoc.deny -join ",") -ne $PermissionName) {
-            throw "Unexpected permissions.json after revoke-permission"
+        if ($revokedDoc.version -ne 1 -or @($revokedDoc.allow).Count -ne 0 -or @($revokedDoc.deny).Count -ne 1 -or $revokedDoc.deny[0] -ne $PermissionName) {
+            throw "Unexpected permissions.json after revoke-permission -ExplicitDeny"
         }
 
         & $self -Action reset -WorkDir $ownedWork -Cli $Cli
@@ -704,14 +761,20 @@ switch ($Action) {
 
     "grant-permission" {
         Assert-SafeOperatorDir $EffectiveOpDir $ExpDir
-        $dest = Write-PermissionsAtomic $EffectiveOpDir @($PermissionName) @()
+        [string[]]$allow = @($PermissionName)
+        [string[]]$deny = @()
+        $dest = Write-PermissionsAtomic -TargetOpDir $EffectiveOpDir -AllowList $allow -DenyList $deny
         Write-Host "Granted test-only permission '$PermissionName' at $dest (SHA-256 $(Get-FileSha256 $dest))." -ForegroundColor Green
     }
 
     "revoke-permission" {
         Assert-SafeOperatorDir $EffectiveOpDir $ExpDir
-        $deny = if ($ExplicitDeny) { @($PermissionName) } else { @() }
-        $dest = Write-PermissionsAtomic $EffectiveOpDir @() $deny
+        [string[]]$allow = @()
+        [string[]]$deny = @()
+        if ($ExplicitDeny) {
+            $deny = @($PermissionName)
+        }
+        $dest = Write-PermissionsAtomic -TargetOpDir $EffectiveOpDir -AllowList $allow -DenyList $deny
         Write-Host "Revoked test-only permission '$PermissionName' at $dest (SHA-256 $(Get-FileSha256 $dest))." -ForegroundColor Yellow
     }
 

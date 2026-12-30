@@ -206,20 +206,27 @@ class ShopScenariosUnitTests(unittest.TestCase):
         run_ps = (ROOT / "scripts" / "run_windows_scenarios.ps1").read_text(encoding="utf-8")
         test_ps = (ROOT / "tests" / "test_shop_test_ps1.ps1").read_text(encoding="utf-8")
 
-        # Never use GetTempPath() for default Windows workspaces (resolves under LOCALAPPDATA).
+        # Never use GetTempPath() for default Windows workspaces (resolves under LOCALAPPDATA),
+        # and never assign conditional empty arrays (`= if (...) { ... } else { @() }`), which
+        # enumerate to $null in PowerShell.
         self.assertNotIn("GetTempPath", shop_ps)
         self.assertNotIn("GetTempPath", run_ps)
+        self.assertNotRegex(shop_ps, r"=\s*if\s*\([^\n]*else\s*\{\s*@\(\)\s*\}")
+        self.assertNotRegex(run_ps, r"=\s*if\s*\([^\n]*else\s*\{\s*@\(\)\s*\}")
 
-        # Protected profile roots, ownership markers, and literal-path Unicode/spaces safety.
+        # Protected profile roots, ownership markers, strict case-sensitive permission check,
+        # and literal-path Unicode/spaces safety.
         self.assertIn("$env:APPDATA", shop_ps)
         self.assertIn("$env:LOCALAPPDATA", shop_ps)
         self.assertIn(".forma-shop-test-owner.json", shop_ps)
         self.assertIn("Remove-OwnedWorkspace", shop_ps)
         self.assertIn("-LiteralPath", shop_ps)
+        self.assertIn("-cnotmatch", shop_ps)
+        self.assertIn("[string[]]$deny = @()", shop_ps)
         self.assertIn("demo.shop.view", shop_ps)
         self.assertIn("verify-offline", shop_ps)
 
-        # Verify all 8 required regression categories are present in tests/test_shop_test_ps1.ps1.
+        # Verify all required regression categories are present in tests/test_shop_test_ps1.ps1.
         for marker in (
             "GetTempPath",
             "explicit-safe-verify",
@@ -230,6 +237,9 @@ class ShopScenariosUnitTests(unittest.TestCase):
             "0x00E9",
             "grant-permission",
             "revoke-permission",
+            "Demo.Shop.View",
+            "STRICT_PERM_OK",
+            "run_windows_scenarios.ps1",
         ):
             self.assertIn(marker, test_ps)
 

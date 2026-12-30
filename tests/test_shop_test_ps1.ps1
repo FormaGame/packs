@@ -211,16 +211,18 @@ try {
     $permBytes = [System.IO.File]::ReadAllBytes($permFile)
     Assert-True (-not ($permBytes.Length -ge 3 -and $permBytes[0] -eq 0xEF -and $permBytes[1] -eq 0xBB -and $permBytes[2] -eq 0xBF)) "permissions.json must be UTF-8 without BOM"
     $granted = Get-Content -LiteralPath $permFile -Raw | ConvertFrom-Json
-    Assert-True ($granted.version -eq 1 -and ($granted.allow -join ",") -eq "demo.shop.view" -and $granted.deny.Count -eq 0) "Unexpected granted permissions.json"
+    Assert-True ($granted.version -eq 1 -and @($granted.allow).Count -eq 1 -and $granted.allow[0] -eq "demo.shop.view" -and @($granted.deny).Count -eq 0) "Unexpected granted permissions.json"
 
     & $ScriptPath -Action price-12 -WorkDir $unicodeWork -Cli $Cli
     & $ScriptPath -Action revoke-permission -WorkDir $unicodeWork
-    $revokedEmpty = Get-Content -LiteralPath $permFile -Raw | ConvertFrom-Json
-    Assert-True ($revokedEmpty.allow.Count -eq 0 -and $revokedEmpty.deny.Count -eq 0) "revoke-permission should clear allow array"
+    $revokedEmptyRaw = Get-Content -LiteralPath $permFile -Raw
+    $revokedEmpty = $revokedEmptyRaw | ConvertFrom-Json
+    Assert-True ($revokedEmpty.version -eq 1 -and @($revokedEmpty.allow).Count -eq 0 -and @($revokedEmpty.deny).Count -eq 0) "revoke-permission should write allow=[] and deny=[]"
+    Assert-True ($revokedEmptyRaw -match '"allow": \[\]' -and $revokedEmptyRaw -match '"deny": \[\]') "revoke-permission JSON must contain literal empty arrays"
 
     & $ScriptPath -Action revoke-permission -WorkDir $unicodeWork -ExplicitDeny
     $revokedDeny = Get-Content -LiteralPath $permFile -Raw | ConvertFrom-Json
-    Assert-True ($revokedDeny.allow.Count -eq 0 -and ($revokedDeny.deny -join ",") -eq "demo.shop.view") "revoke-permission -ExplicitDeny should populate deny array"
+    Assert-True ($revokedDeny.version -eq 1 -and @($revokedDeny.allow).Count -eq 0 -and @($revokedDeny.deny).Count -eq 1 -and $revokedDeny.deny[0] -eq "demo.shop.view") "revoke-permission -ExplicitDeny should populate deny array"
 
     & $ScriptPath -Action cleanup -WorkDir $unicodeWork -Cli $Cli -RemoveWorkDir -OwnerId $uniOwner
     Assert-True (-not (Test-Path -LiteralPath $unicodeWork)) "Unicode/spaces workspace must clean up cleanly"
@@ -231,7 +233,97 @@ try {
     Assert-True (-not (Test-Path -LiteralPath $unicodeVerify)) "Unicode/spaces verify-offline workspace must clean up cleanly"
     Write-Host "[PASS] 7 & 8. Unicode/spaces paths and permission grant/revocation verified" -ForegroundColor Green
 
-    Write-Host "All 8 PowerShell regression test groups PASSED." -ForegroundColor Green
+    # -------------------------------------------------------------------------
+    # 9. Strict permission validator tests (invalid names, case sensitivity, duplicates, null)
+    # -------------------------------------------------------------------------
+    $strictOpDir = Join-Path $TestRoot "strict-perm-validation"
+    $strictResult = & {
+        . $ScriptPath
+        [string[]]$emptyArr = @()
+
+        # Valid empty allow + deny
+        $pEmpty = Write-PermissionsAtomic -TargetOpDir $strictOpDir -AllowList $emptyArr -DenyList $emptyArr
+        $docEmpty = Get-Content -LiteralPath $pEmpty -Raw | ConvertFrom-Json
+        if ($docEmpty.version -ne 1 -or @($docEmpty.allow).Count -ne 0 -or @($docEmpty.deny).Count -ne 0) {
+            throw "Expected valid empty allow/deny permissions.json"
+        }
+        Remove-Item -LiteralPath $pEmpty -Force
+
+        # Genuinely invalid permission names must be rejected (strictly case-sensitive, no wildcards/empty/leading-digit/spaces)
+        $invalidNames = @("", "Demo.Shop.View", "DEMO.SHOP.VIEW", "demo.shop.*", "demo..shop", "1bad.perm", "demo.shop ", "demo-shop.view")
+        foreach ($bad in $invalidNames) {
+            $rejectedAllow = $false
+            try {
+                Write-PermissionsAtomic -TargetOpDir $strictOpDir -AllowList @($bad) -DenyList $emptyArr | Out-Null
+            } catch {
+                $rejectedAllow = $true
+            }
+            if (-not $rejectedAllow) {
+                throw "Write-PermissionsAtomic unexpectedly accepted invalid allow permission '$bad'"
+            }
+            $rejectedDeny = $false
+            try {
+                Write-PermissionsAtomic -TargetOpDir $strictOpDir -AllowList $emptyArr -DenyList @($bad) | Out-Null
+            } catch {
+                $rejectedDeny = $true
+            }
+            if (-not $rejectedDeny) {
+                throw "Write-PermissionsAtomic unexpectedly accepted invalid deny permission '$bad'"
+            }
+        }
+
+        # Duplicate permission entries must be rejected in both allow and deny
+        $dupRejectedAllow = $false
+        try {
+            Write-PermissionsAtomic -TargetOpDir $strictOpDir -AllowList @("demo.shop.view", "demo.shop.view") -DenyList $emptyArr | Out-Null
+        } catch {
+            $dupRejectedAllow = $true
+        }
+        if (-not $dupRejectedAllow) {
+            throw "Write-PermissionsAtomic unexpectedly accepted duplicate allow entries"
+        }
+
+        $dupRejectedDeny = $false
+        try {
+            Write-PermissionsAtomic -TargetOpDir $strictOpDir -AllowList $emptyArr -DenyList @("demo.shop.view", "demo.shop.view") | Out-Null
+        } catch {
+            $dupRejectedDeny = $true
+        }
+        if (-not $dupRejectedDeny) {
+            throw "Write-PermissionsAtomic unexpectedly accepted duplicate deny entries"
+        }
+
+        # Explicit $null list must be rejected (never coerced into an empty string)
+        $nullRejected = $false
+        try {
+            Write-PermissionsAtomic -TargetOpDir $strictOpDir -AllowList $emptyArr -DenyList $null | Out-Null
+        } catch {
+            $nullRejected = $true
+        }
+        if (-not $nullRejected) {
+            throw "Write-PermissionsAtomic unexpectedly accepted null DenyList"
+        }
+
+        if (Test-Path -LiteralPath (Join-Path $strictOpDir "permissions.json")) {
+            throw "Rejected permission calls must never leave permissions.json on disk"
+        }
+        return "STRICT_PERM_OK"
+    }
+    Assert-True ($strictResult -eq "STRICT_PERM_OK") "Strict permission validation subtest did not succeed"
+    Write-Host "[PASS] 9. Strict permission validation (invalid names, case sensitivity, duplicates, null) verified" -ForegroundColor Green
+
+    # -------------------------------------------------------------------------
+    # 10. End-to-end non-interactive run_windows_scenarios.ps1 driver check
+    # -------------------------------------------------------------------------
+    $driverScript = Join-Path (Split-Path -Parent $ScriptPath) "run_windows_scenarios.ps1"
+    if (Test-Path -LiteralPath $driverScript) {
+        $driverWork = Join-Path $TestRoot ("Driver " + $unicodeSuffix)
+        & $driverScript -Cli $Cli -WorkDir $driverWork -NonInteractive -RemoveWorkDir
+        Assert-True (-not (Test-Path -LiteralPath $driverWork)) "run_windows_scenarios.ps1 -RemoveWorkDir must clean up its owned workspace"
+        Write-Host "[PASS] 10. run_windows_scenarios.ps1 non-interactive end-to-end driver verified" -ForegroundColor Green
+    }
+
+    Write-Host "All 10 PowerShell regression test groups PASSED." -ForegroundColor Green
 } finally {
     if (Test-Path -LiteralPath $TestRoot) {
         Remove-Item -LiteralPath $TestRoot -Recurse -Force -ErrorAction SilentlyContinue
