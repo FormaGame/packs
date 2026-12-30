@@ -2,8 +2,11 @@
   "schema": 1,
   "fixture": "05-first-two-resource-shop",
   "sdkVersion": "1.0.0",
-  "sdkCommit": "0b2f3c309419ea5ead47d8eec51a27ebf7aeb620",
+  "sdkCommit": "c1c645a0a222b8869d3fb54f2cb83b801f85707e",
+  "sdkDistributionCommit": "0b2f3c309419ea5ead47d8eec51a27ebf7aeb620",
   "sdkFingerprint": "ad046f15d70cdcfa1028c1be59e0c8ca17897354c8ab6a79292c47a3414921cc",
+  "cliCommit": "6788403f0a14a318185e6a9fd52a57173c48fc45",
+  "formaCommit": "08757854380862f5a2c98fd50dee0f594668a987",
   "officialPack": false,
   "packages": {
     "demo.hello": {
@@ -76,6 +79,28 @@
       "expectedLogs": [
         "Quote displayed: cap costs 10",
         "Quote expired: cap"
+      ],
+      "expectedCommands": 1,
+      "expectedResponses": 1,
+      "expectedExpirations": 1
+    },
+    {
+      "id": "shop.quote.boots_25",
+      "command": "/quote boots",
+      "precondition": "Operator test-only permissions.json grants demo.shop.view via grant-permission.",
+      "expectedResponse": {
+        "success": true,
+        "code": "ok",
+        "message": "Quote: boots costs 25",
+        "data": {
+          "sku": "boots",
+          "price": 25,
+          "expiresMs": 1000
+        }
+      },
+      "expectedLogs": [
+        "Quote displayed: boots costs 25",
+        "Quote expired: boots"
       ],
       "expectedCommands": 1,
       "expectedResponses": 1,

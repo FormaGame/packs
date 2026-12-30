@@ -84,6 +84,7 @@ class ShopScenariosUnitTests(unittest.TestCase):
             "shop.starter.hello",
             "shop.permission.denied_default",
             "shop.quote.baseline_10",
+            "shop.quote.boots_25",
             "shop.quote.price_12",
             "shop.startup_failure.live_rollback",
             "shop.quote.price_14",
@@ -116,7 +117,9 @@ class ShopScenariosUnitTests(unittest.TestCase):
 
             p12 = run_script("price-12", "--experience", str(work), *cli_args)
             self.assertEqual(p12["price"], 12)
-            self.assertIn("cap = 12,", (work / "packages" / "catalog" / "client" / "main.lua").read_text(encoding="utf-8"))
+            cat12 = (work / "packages" / "catalog" / "client" / "main.lua").read_text(encoding="utf-8")
+            self.assertIn("cap = 12,", cat12)
+            self.assertIn("boots = 25", cat12)
 
             sf = run_script("startup-failure", "--experience", str(work), *cli_args)
             self.assertEqual(sf["scenario"], "startup-failure")
@@ -124,6 +127,9 @@ class ShopScenariosUnitTests(unittest.TestCase):
 
             p14 = run_script("price-14", "--experience", str(work), *cli_args)
             self.assertEqual(p14["price"], 14)
+            cat14 = (work / "packages" / "catalog" / "client" / "main.lua").read_text(encoding="utf-8")
+            self.assertIn("cap = 14,", cat14)
+            self.assertIn("boots = 25", cat14)
 
             re_out = run_script("rapid-edits", "--experience", str(work), "--delay-ms", "5", *cli_args)
             self.assertEqual(re_out["expected"]["commands"], 1)
@@ -158,6 +164,45 @@ class ShopScenariosUnitTests(unittest.TestCase):
                     stdout=subprocess.DEVNULL,
                 )
             self.assertEqual(a_zip.read_bytes(), b_zip.read_bytes())
+            for expected_rel in (
+                "experience/experience.toml",
+                "experience/forma.lock",
+                "scripts/shop-test.ps1",
+                "scripts/run_windows_scenarios.ps1",
+                "scripts/shop_scenarios.py",
+                "provenance.json",
+                "WINDOWS_RUNBOOK.md",
+                "expected-messages.json",
+                "tests/shop_behavior.lua",
+                "checksums.sha256",
+            ):
+                self.assertTrue((a_dir / expected_rel).is_file(), f"Missing {expected_rel}")
+            prov = json.loads((a_dir / "provenance.json").read_text(encoding="utf-8"))
+            self.assertEqual(prov["artifact"], "forma-shop-test-1.0.0")
+            self.assertEqual(prov["reviewed_revisions"]["cli"], ss.CLI_COMMIT)
+            self.assertEqual(prov["reviewed_revisions"]["sdk"], ss.SDK_COMMIT)
+            self.assertEqual(prov["reviewed_revisions"]["forma"], ss.FORMA_COMMIT)
+            self.assertIs(prov["official_pack"], False)
+            self.assertIs(prov["release_authorized"], False)
+
+    def test_ci_workflow_pins_framework_1_0_0_and_windows_artifact(self):
+        wf = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+        self.assertIn("6788403f0a14a318185e6a9fd52a57173c48fc45", wf)
+        self.assertIn("c1c645a0a222b8869d3fb54f2cb83b801f85707e", wf)
+        self.assertNotIn("bc795a7", wf)
+        self.assertIn("ubuntu-24.04", wf)
+        self.assertIn("windows-2025", wf)
+        self.assertIn("name: forma-shop-test-1.0.0", wf)
+        self.assertIn("shop-test.ps1", wf)
+
+    def test_powershell_script_safety_guards_and_lf(self):
+        ps_bytes = (ROOT / "scripts" / "shop-test.ps1").read_bytes()
+        self.assertNotIn(b"\r\n", ps_bytes)
+        ps_text = ps_bytes.decode("utf-8")
+        self.assertIn("$env:APPDATA", ps_text)
+        self.assertIn("$env:LOCALAPPDATA", ps_text)
+        self.assertIn("demo.shop.view", ps_text)
+        self.assertIn("verify-offline", ps_text)
 
 
 if __name__ == "__main__":

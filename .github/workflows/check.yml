@@ -2,9 +2,15 @@ name: Package compatibility
 on: [push, pull_request]
 permissions:
   contents: read
+
+env:
+  FORMA_CLI_REF: 6788403f0a14a318185e6a9fd52a57173c48fc45
+  FORMA_SDK_REF: c1c645a0a222b8869d3fb54f2cb83b801f85707e
+
 jobs:
-  verify:
+  verify-linux:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -12,17 +18,132 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: FormaGame/cli
-          ref: bc795a70d2a0d66be016833132632583e6478419
+          ref: ${{ env.FORMA_CLI_REF }}
           path: .cli
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: FormaGame/sdk
+          ref: ${{ env.FORMA_SDK_REF }}
+          path: .sdk
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config lua5.4
       - run: cargo build --locked --manifest-path .cli/Cargo.toml
       - run: find resources fixtures/shop tests -name '*.lua' -print0 | xargs -0 -n1 luac5.4 -p
       - run: lua5.4 tests/shop_behavior.lua
-      - run: python3 scripts/check.py --cli .cli/target/debug/forma
-      - run: python3 scripts/fixtures.py --cli .cli/target/debug/forma
-      - run: diff -u fixtures/expected.json fixtures/generated/expected.json
-      - name: Verify relocation and deterministic fixture output
+      - name: Verify historical regression packs and discovery fixtures
+        env:
+          FORMA_DATA_DIR: ${{ runner.temp }}/forma-data
         run: |
-          python3 scripts/fixtures.py --cli .cli/target/debug/forma --output "$RUNNER_TEMP/second copy"
+          python3 scripts/check.py --cli .cli/target/debug/forma
+          python3 scripts/fixtures.py --cli .cli/target/debug/forma --check
+          diff -u fixtures/expected.json fixtures/generated/expected.json
+          python3 scripts/fixtures.py --cli .cli/target/debug/forma --check --output "$RUNNER_TEMP/second copy"
           diff -ru fixtures/generated "$RUNNER_TEMP/second copy"
+      - name: Verify Framework 1.0.0 shop experience and deterministic bundle
+        run: |
+          CLI="$(realpath .cli/target/debug/forma)"
+          SDK="$(realpath .sdk)"
+          python3 scripts/shop_scenarios.py verify-all --cli "$CLI" --sdk "$SDK"
+          FORMA_CLI="$CLI" python3 -m unittest discover -s tests -v
+          python3 scripts/shop_scenarios.py package --cli "$CLI" --output "$RUNNER_TEMP/bundle-a" --zip "$RUNNER_TEMP/a.zip"
+          python3 scripts/shop_scenarios.py package --cli "$CLI" --output "$RUNNER_TEMP/bundle-b" --zip "$RUNNER_TEMP/b.zip"
+          diff -ru "$RUNNER_TEMP/bundle-a" "$RUNNER_TEMP/bundle-b"
+          cmp "$RUNNER_TEMP/a.zip" "$RUNNER_TEMP/b.zip"
+
+  verify-windows:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: FormaGame/cli
+          ref: ${{ env.FORMA_CLI_REF }}
+          path: .cli
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: FormaGame/sdk
+          ref: ${{ env.FORMA_SDK_REF }}
+          path: .sdk
+          persist-credentials: false
+      - run: cargo build --locked --manifest-path .cli/Cargo.toml
+      - name: Verify historical regression packs and discovery fixtures on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:FORMA_DATA_DIR = Join-Path $env:RUNNER_TEMP 'forma-data'
+          $cli = (Resolve-Path '.cli\target\debug\forma.exe').Path
+          python scripts/check.py --cli $cli
+          if ($LASTEXITCODE -ne 0) { throw 'scripts/check.py failed' }
+          python scripts/fixtures.py --cli $cli --check
+          if ($LASTEXITCODE -ne 0) { throw 'scripts/fixtures.py failed' }
+          $second = Join-Path $env:RUNNER_TEMP 'second copy'
+          python scripts/fixtures.py --cli $cli --check --output $second
+          if ($LASTEXITCODE -ne 0) { throw 'second scripts/fixtures.py run failed' }
+      - name: Verify fixture determinism on Windows
+        shell: python {0}
+        run: |
+          import os, pathlib
+          a = pathlib.Path("fixtures/expected.json").read_bytes()
+          b = pathlib.Path("fixtures/generated/expected.json").read_bytes()
+          assert a == b, "expected.json mismatch"
+          root1 = pathlib.Path("fixtures/generated")
+          root2 = pathlib.Path(os.environ["RUNNER_TEMP"]) / "second copy"
+          f1 = sorted(p.relative_to(root1).as_posix() for p in root1.rglob("*") if p.is_file())
+          f2 = sorted(p.relative_to(root2).as_posix() for p in root2.rglob("*") if p.is_file())
+          assert f1 == f2, "file list mismatch"
+          for rel in f1:
+              assert (root1 / rel).read_bytes() == (root2 / rel).read_bytes(), f"diff in {rel}"
+          print(f"Verified {len(f1)} deterministic fixture files on Windows.")
+      - name: Verify Framework 1.0.0 shop experience and assemble Windows artifact
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cli = (Resolve-Path '.cli\target\debug\forma.exe').Path
+          $sdk = (Resolve-Path '.sdk').Path
+          python scripts/shop_scenarios.py verify-all --cli $cli --sdk $sdk
+          if ($LASTEXITCODE -ne 0) { throw 'shop_scenarios.py verify-all failed' }
+          $env:FORMA_CLI = $cli
+          python -m unittest discover -s tests -v
+          if ($LASTEXITCODE -ne 0) { throw 'unittest failed' }
+
+          $bundle = 'dist/forma-shop-test-1.0.0'
+          $repro = Join-Path $env:RUNNER_TEMP 'repro-bundle'
+          python scripts/shop_scenarios.py package --cli $cli --output $bundle --zip (Join-Path $env:RUNNER_TEMP 'a.zip') --overwrite
+          if ($LASTEXITCODE -ne 0) { throw 'package failed' }
+          python scripts/shop_scenarios.py package --cli $cli --output $repro --zip (Join-Path $env:RUNNER_TEMP 'b.zip') --overwrite
+          if ($LASTEXITCODE -ne 0) { throw 'second package failed' }
+
+          # Verify every recorded SHA-256 in checksums.sha256
+          Push-Location $bundle
+          try {
+              Get-Content checksums.sha256 | ForEach-Object {
+                  $expected, $rel = $_ -split '  ', 2
+                  $actual = (Get-FileHash -Algorithm SHA256 $rel).Hash.ToLowerInvariant()
+                  if ($actual -ne $expected) { throw "Checksum mismatch: $rel" }
+              }
+          } finally {
+              Pop-Location
+          }
+
+          # Execute the shipped PowerShell automation in isolated offline verification mode
+          & (Join-Path (Join-Path $bundle 'scripts') 'shop-test.ps1') -Action verify-offline -Cli $cli
+          if ($LASTEXITCODE -ne 0) { throw 'shop-test.ps1 verify-offline failed' }
+      - name: Verify deterministic Windows test bundle archive
+        shell: python {0}
+        run: |
+          import os, pathlib
+          tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          assert (tmp / "a.zip").read_bytes() == (tmp / "b.zip").read_bytes(), "bundle zip is not deterministic"
+          print("Verified deterministic Windows test bundle zip.")
+      - name: Upload Windows test distribution artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: forma-shop-test-1.0.0
+          path: dist/forma-shop-test-1.0.0/
+          if-no-files-found: error
+          retention-days: 14

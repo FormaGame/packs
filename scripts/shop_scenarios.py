@@ -23,8 +23,12 @@ import time
 import zipfile
 
 SDK_VERSION = "1.0.0"
-SDK_COMMIT = "0b2f3c309419ea5ead47d8eec51a27ebf7aeb620"
+SDK_COMMIT = "c1c645a0a222b8869d3fb54f2cb83b801f85707e"
+SDK_DISTRIBUTION_COMMIT = "0b2f3c309419ea5ead47d8eec51a27ebf7aeb620"
 SDK_FINGERPRINT = "ad046f15d70cdcfa1028c1be59e0c8ca17897354c8ab6a79292c47a3414921cc"
+CLI_COMMIT = "6788403f0a14a318185e6a9fd52a57173c48fc45"
+FORMA_COMMIT = "08757854380862f5a2c98fd50dee0f594668a987"
+ARTIFACT_NAME = "forma-shop-test-1.0.0"
 PERMISSION_NAME = "demo.shop.view"
 PERMISSION_PATTERN = re.compile(r"^[a-z][a-z0-9_]*([.][a-z][a-z0-9_]*)*$")
 
@@ -628,7 +632,7 @@ def build_windows_bundle(src: Path, cli: str, out_dir: Path, overwrite: bool = F
         # Install local experience offline, verify frozen lock and Lua 5.4 check.
         run_cli(cli_path, exp_dir, "install", env_override=env)
         lock_bytes = (exp_dir / "forma.lock").read_bytes()
-        if str(out_dir).encode() in lock_bytes:
+        if str(out_dir).encode() in lock_bytes or out_dir.as_posix().encode() in lock_bytes:
             raise RuntimeError("forma.lock contains absolute host path")
         run_cli(cli_path, exp_dir, "install", "--frozen", env_override=env)
         check = json.loads(run_cli(cli_path, exp_dir, "check", "--json", env_override=env).stdout)
@@ -637,19 +641,39 @@ def build_windows_bundle(src: Path, cli: str, out_dir: Path, overwrite: bool = F
         tree = run_cli(cli_path, exp_dir, "tree", env_override=env).stdout.strip()
         shutil.rmtree(exp_dir / ".forma", ignore_errors=True)
 
-    # Copy helper scripts, expected messages, Lua behavioral test, and Windows runbook.
+    # Copy helper scripts, expected messages, Lua behavioral test, provenance, and Windows runbook.
     repo_root = find_repo_root()
     scripts_out = out_dir / "scripts"
     scripts_out.mkdir()
     shutil.copyfile(Path(__file__).resolve(), scripts_out / "shop_scenarios.py")
-    ps1 = repo_root / "scripts" / "run_windows_scenarios.ps1"
-    if ps1.is_file():
-        shutil.copyfile(ps1, scripts_out / "run_windows_scenarios.ps1")
+    for script_name in ("shop-test.ps1", "run_windows_scenarios.ps1"):
+        ps1 = repo_root / "scripts" / script_name
+        if ps1.is_file():
+            shutil.copyfile(ps1, scripts_out / script_name)
     shutil.copyfile(src / "expected-messages.json", out_dir / "expected-messages.json")
     lua_test = repo_root / "tests" / "shop_behavior.lua"
     if lua_test.is_file():
         (out_dir / "tests").mkdir()
         shutil.copyfile(lua_test, out_dir / "tests" / "shop_behavior.lua")
+
+    provenance = {
+        "schema": 1,
+        "artifact": ARTIFACT_NAME,
+        "official_pack": False,
+        "release_authorized": False,
+        "runtime_integration": "pending_prompt_06",
+        "reviewed_revisions": {
+            "cli": CLI_COMMIT,
+            "sdk": SDK_COMMIT,
+            "sdk_distribution": SDK_DISTRIBUTION_COMMIT,
+            "sdk_fingerprint": SDK_FINGERPRINT,
+            "forma": FORMA_COMMIT,
+        },
+        "packages": ["demo.hello", "demo.catalog", "demo.shop"],
+        "lock_sha256": sha256_bytes(lock_bytes),
+        "archives": archive_hashes,
+    }
+    write_lf(out_dir / "provenance.json", json.dumps(provenance, indent=2) + "\n")
 
     runbook = render_windows_runbook()
     write_lf(out_dir / "WINDOWS_RUNBOOK.md", runbook)
@@ -672,26 +696,46 @@ def build_windows_bundle(src: Path, cli: str, out_dir: Path, overwrite: bool = F
 
 
 def render_windows_runbook() -> str:
-    return f"""# Windows Verification Runbook — 05 · First Two-Resource Shop Fixture
+    return f"""# Windows Verification Runbook — `{ARTIFACT_NAME}`
 
-- **Scope:** Local test fixture (`demo.hello`, `demo.catalog`, `demo.shop`). **Not a published official `forma.*` pack.**
-- **Target contract:** Forma Framework SDK `{SDK_VERSION}` (commit `{SDK_COMMIT}`, fingerprint `{SDK_FINGERPRINT}`).
-- **First Shipping scope:** WP-01 public APIs only (`Commands`, `Events`, `Exports`, `Log`, `Permissions`, `Resources`, `Timers`). No privileged native shortcuts, no secrets, no hand-edited operator files.
+- **Scope:** Local Framework `1.0.0` two-resource shop test experience (`demo.hello`, `demo.catalog`, `demo.shop`). **Not a published official `forma.*` pack and not a production release.**
+- **Reviewed revisions:**
+  - CLI: `{CLI_COMMIT}`
+  - SDK: `{SDK_COMMIT}` (distribution `{SDK_DISTRIBUTION_COMMIT}`, contract fingerprint `{SDK_FINGERPRINT}`)
+  - Unreal runtime (`FormaGame/forma`): `{FORMA_COMMIT}`
+- **Boundary:** Automated checks in CI verify offline packaging, manifests, lockfiles, checksums, and Lua mock behavior. Actual Unreal runtime integration is verified separately in **Prompt 06** using this bundle on Windows.
+- **Safety:** Never hand-edit JSON operator files, never modify normal player permissions (`%APPDATA%` / `%LOCALAPPDATA%`), and never grant resources capabilities they have not requested.
 
 ## Prerequisites on Windows
 
-1. Copy this single folder (`05-shop-fixture`) to a local directory on Windows (for example `C:\\Work\\05-shop-fixture`).
-2. Have Python 3.9+ (`py -3`), the pinned Forma 1.0.0 CLI (`forma.exe`), and the matching Forma 1.0.0 Windows build. Optional: `lua.exe` (Lua 5.4) to run the offline behavioral mock suite.
-3. Choose an **external** test-only operator settings root outside this project (for example `C:\\Work\\forma-operator-test`). Never place `permissions.json` inside `experience\\` or any `.forma` archive.
+1. Extract `{ARTIFACT_NAME}` to a dedicated folder outside any game installation (for example `C:\\Work\\{ARTIFACT_NAME}`).
+2. Verify bundle checksums in a standard (non-elevated) PowerShell window:
+```powershell
+cd C:\\Work\\{ARTIFACT_NAME}
+Get-Content checksums.sha256 | ForEach-Object {{
+    $expected, $rel = $_ -split '  ', 2
+    $actual = (Get-FileHash -Algorithm SHA256 $rel).Hash.ToLowerInvariant()
+    if ($actual -ne $expected) {{ throw "Checksum mismatch: $rel" }}
+}}
+Write-Host "All bundle checksums verified."
+```
+3. Have the reviewed Forma `1.0.0` CLI (`forma.exe` from CLI artifact `forma-framework-1.0.0-win64-internal`) on `PATH` and register the reviewed packaged Forma Windows client (`{FORMA_COMMIT}`):
+```powershell
+forma.exe client register "C:\\Path\\To\\Packaged\\Windows"
+forma.exe client list
+```
+4. Optional: if `lua.exe` (Lua 5.4) is installed, run the offline behavioral mock suite:
+```powershell
+lua.exe tests\\shop_behavior.lua
+```
 
-## Step 0 — Verify Integrity, Offline Frozen Lock & Lua 5.4 Behavior
+## Step 0 — Isolated Setup (No Mutation of Pristine Bundle or User Profile)
 
 ```powershell
-cd C:\\Work\\05-shop-fixture\\experience
-forma.exe --offline install --frozen
-forma.exe --offline tree
-forma.exe --offline check --json
+powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action setup -WorkDir C:\\Work\\forma-shop-work -Cli forma.exe
 ```
+
+This creates an isolated working copy (`C:\\Work\\forma-shop-work\\experience`), an isolated operator permissions directory (`C:\\Work\\forma-shop-work\\operator`), and an isolated `FORMA_DATA_DIR` (`C:\\Work\\forma-shop-work\\forma-data`), then verifies `install --frozen`, `tree`, and `check --json`.
 
 Expected `forma tree`:
 ```text
@@ -700,15 +744,9 @@ demo.hello@1.0.0 [direct]
 demo.shop@1.0.0 [direct] -> demo.catalog
 ```
 
-Optional offline Lua 5.4 behavior check (one command, one response, one expiration across all scenarios):
-```powershell
-cd C:\\Work\\05-shop-fixture
-lua.exe tests\\shop_behavior.lua
-```
-
 ## Step 1 — Starter Smoke Path (`/hello`) & Default Denial (`/quote cap`)
 
-1. Launch Forma in Developer Mode against `C:\\Work\\05-shop-fixture\\experience` (via `forma.exe dev` or `-FormaExperience=C:\\Work\\05-shop-fixture\\experience -FormaDev`) and approve the requested capabilities in the native consent dialog.
+1. Launch Forma in Developer Mode against `C:\\Work\\forma-shop-work\\experience` (using isolated operator root `C:\\Work\\forma-shop-work\\operator`) and approve the requested capabilities in the native consent dialog.
 2. Confirm startup logs:
    - `Hello from demo.hello`
    - `Catalog started: cap=10`
@@ -720,41 +758,44 @@ lua.exe tests\\shop_behavior.lua
    - Expected response: `success = false`, `code = "permission_denied"`, `message = "Access denied: missing demo.shop.view"`
    - Expected logs: no `Quote displayed:` and no `Quote expired:`
 
-## Step 2 — Grant Test-Only Player Permission & Baseline Quote (Price 10)
+## Step 2 — Grant Isolated Test Permission & Baseline Quotes (`/quote cap`, `/quote boots`)
 
 ```powershell
-py -3 scripts\\shop_scenarios.py grant-permission --operator-dir C:\\Work\\forma-operator-test
+powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action grant-permission -WorkDir C:\\Work\\forma-shop-work
 ```
 
-Run `/quote cap`:
-- Expected response: `Quote: cap costs 10` (`data.sku = "cap"`, `data.price = 10`, `data.expiresMs = 1000`)
-- Expected display log (once): `Quote displayed: cap costs 10`
-- Expected expiration log (once after 1000 ms): `Quote expired: cap`
+1. Run `/quote cap`:
+   - Expected response: `Quote: cap costs 10` (`data.sku = "cap"`, `data.price = 10`, `data.expiresMs = 1000`)
+   - Expected display log (once): `Quote displayed: cap costs 10`
+   - Expected expiration log (once after 1000 ms): `Quote expired: cap`
+2. Run `/quote boots`:
+   - Expected response: `Quote: boots costs 25` (`data.sku = "boots"`, `data.price = 25`, `data.expiresMs = 1000`)
+   - Expected display log (once): `Quote displayed: boots costs 25`
+   - Expected expiration log (once after 1000 ms): `Quote expired: boots`
 
 ## Step 3 — Price Change 10 -> 12
 
 ```powershell
-py -3 scripts\\shop_scenarios.py price-12 --experience experience --cli forma.exe
+powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action price-12 -WorkDir C:\\Work\\forma-shop-work -Cli forma.exe
 ```
 
-Wait for reload acknowledgement (or run `/dev resources reload demo.catalog`), then run `/quote cap`:
-- Expected response: `Quote: cap costs 12`
-- Expected display log (once): `Quote displayed: cap costs 12`
-- Expected expiration log (once): `Quote expired: cap`
+Reload `demo.catalog` (pass `-SkipCliSync` when `forma dev` is watching live), then run `/quote cap` and `/quote boots`:
+- `/quote cap` -> `Quote: cap costs 12`, 1 display log, 1 expiration log (`Quote expired: cap`).
+- `/quote boots` -> `Quote: boots costs 25`, 1 display log, 1 expiration log (`Quote expired: boots`).
 
-## Step 4 — Intentional Startup Failure (Atomic Rollback / Cold Failure)
+## Step 4 — Deliberate Startup Failure (Retains Previous Working Implementation)
 
 ```powershell
-py -3 scripts\\shop_scenarios.py startup-failure --experience experience --cli forma.exe
+powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action startup-failure -WorkDir C:\\Work\\forma-shop-work -Cli forma.exe
 ```
 
-- **During live reload:** Reload fails with `Intentional catalog startup failure`; atomic rollback keeps the prior active generation (price `12`). Running `/quote cap` still returns `Quote: cap costs 12`.
+- **During live reload:** Reload fails with `Intentional catalog startup failure`; atomic rollback retains the prior working generation (price `12`). Running `/quote cap` still returns `Quote: cap costs 12`.
 - **On cold start:** `demo.catalog` enters `failed` state; `/quote cap` returns `provider_stopped` or `dependency_failed` with zero quotes displayed and zero timers scheduled.
 
 ## Step 5 — Correction to 14
 
 ```powershell
-py -3 scripts\\shop_scenarios.py price-14 --experience experience --cli forma.exe
+powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action price-14 -WorkDir C:\\Work\\forma-shop-work -Cli forma.exe
 ```
 
 Reload `demo.catalog` and run `/quote cap`:
@@ -765,7 +806,7 @@ Reload `demo.catalog` and run `/quote cap`:
 ## Step 6 — Two Rapid Edits (15 -> 16) · One Command, One Response, One Expiration
 
 ```powershell
-py -3 scripts\\shop_scenarios.py rapid-edits --experience experience --cli forma.exe --delay-ms 25
+powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action rapid-edits -WorkDir C:\\Work\\forma-shop-work -Cli forma.exe -DelayMs 25
 ```
 
 After reload settles, run `/quote cap` **once** and wait 2 seconds:
@@ -777,43 +818,48 @@ After reload settles, run `/quote cap` **once** and wait 2 seconds:
 ## Step 7 — Dependency Removal
 
 ```powershell
-py -3 scripts\\shop_scenarios.py remove-dependency --experience experience --cli forma.exe --mode edge
+powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action remove-dependency -WorkDir C:\\Work\\forma-shop-work -Cli forma.exe -Mode edge
 ```
 
 Reload or relaunch `experience`, then run `/quote cap`:
-- Expected response: `success = false`, `code = "dependency_failed"` (even though `demo.catalog` is still installed, `demo.shop` no longer declares a direct dependency on it).
-- Optional absent-provider variant (`--mode absent`): returns `code = "missing_resource"`.
+- Expected response: `success = false`, `code = "dependency_failed"` (even though `demo.catalog` is installed, `demo.shop` no longer declares a direct dependency on it).
+- Optional absent-provider variant (`-Mode absent`): returns `code = "missing_resource"`.
 
-## Step 8 — Permission Removal
+## Step 8 — Permission Revocation
 
-Restore baseline (`demo.catalog` dependency restored, price 10), then remove the player grant:
+Restore baseline (`demo.catalog` dependency restored, price 10), then revoke the isolated test permission:
 ```powershell
-py -3 scripts\\shop_scenarios.py reset --experience experience --cli forma.exe
-py -3 scripts\\shop_scenarios.py remove-permission --operator-dir C:\\Work\\forma-operator-test
+powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action reset -WorkDir C:\\Work\\forma-shop-work -Cli forma.exe
+powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action revoke-permission -WorkDir C:\\Work\\forma-shop-work
 ```
 
 Run `/quote cap`:
 - Expected response: `success = false`, `code = "permission_denied"`, `message = "Access denied: missing demo.shop.view"`
 - Expected display logs: `0`, expected expiration logs: `0`.
 
-## Step 9 — Restart and Teardown
+## Step 9 — Restart, Teardown & Isolated Cleanup
 
-1. Re-grant permission (`grant-permission`), run `/quote cap` (returns `Quote: cap costs 10`), and restart resources:
+1. Re-grant permission (`-Action grant-permission`), run `/quote cap` (returns `Quote: cap costs 10`), and restart resources:
    - Expected stop/start logs: `Shop stopped`, `Catalog stopped`, `Catalog started: cap=10`, `Shop started`.
    - Run `/quote cap` once after restart -> **1** response (`Quote: cap costs 10`), **1** display log, **1** expiration log.
 2. Run `/quote cap` and stop the experience within 500 ms (before the 1000 ms timer fires):
    - Expected stop logs: `Shop stopped`, `Catalog stopped`, `demo.hello stopped cleanly`.
    - Expected post-stop expiration logs after waiting 2 seconds: **0** (timer cancelled cleanly in `OnStop`).
-3. Clean up the external test-only operator grant and restore baseline:
+3. Remove isolated test permissions and clean up the working directory:
 ```powershell
-py -3 scripts\\shop_scenarios.py teardown --experience experience --operator-dir C:\\Work\\forma-operator-test --cli forma.exe
+powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action cleanup -WorkDir C:\\Work\\forma-shop-work -Cli forma.exe -RemoveWorkDir
 ```
 
-## Automated PowerShell Driver
+## Guided Interactive PowerShell Driver
 
-You can also step through all offline fixture mutations interactively with:
+Step through all scenarios interactively with:
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\\run_windows_scenarios.ps1 -Cli forma.exe -OperatorDir C:\\Work\\forma-operator-test
+powershell -ExecutionPolicy Bypass -File scripts\\run_windows_scenarios.ps1 -Cli forma.exe -WorkDir C:\\Work\\forma-shop-work
+```
+
+Or run the automated offline-only verification of all PowerShell mutations without launching Unreal:
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action verify-offline -Cli forma.exe
 ```
 """
 
@@ -827,7 +873,7 @@ def cmd_package(args: argparse.Namespace) -> None:
         out_root = Path(args.output).resolve()
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for file_path in sorted(p for p in out_root.rglob("*") if p.is_file()):
-                rel = f"05-shop-fixture/{file_path.relative_to(out_root).as_posix()}"
+                rel = f"{ARTIFACT_NAME}/{file_path.relative_to(out_root).as_posix()}"
                 zi = zipfile.ZipInfo(rel, date_time=(1980, 1, 1, 0, 0, 0))
                 zi.compress_type = zipfile.ZIP_DEFLATED
                 zi.external_attr = 0o100644 << 16
@@ -848,6 +894,7 @@ def cmd_verify_all(args: argparse.Namespace) -> None:
     # 2. Verify no broken inputs or secrets exist in default fixture sources.
     catalog_default = (src / "packages" / "catalog" / "client" / "main.lua").read_text(encoding="utf-8")
     assert "cap = 10," in catalog_default, "Default catalog price must be 10"
+    assert "boots = 25" in catalog_default, "Default catalog boots price must be 25"
     assert "Intentional catalog startup failure" not in catalog_default, "Broken input leaked into default catalog"
     assert not any(src.rglob("permissions.json")), "Operator permissions.json must never exist in default fixture"
     assert not any(src.rglob("security.json")), "Operator security.json must never exist in default fixture"
@@ -893,7 +940,9 @@ def cmd_verify_all(args: argparse.Namespace) -> None:
         copy_clean_experience(src, exp_work)
         run_cli(cli_path, exp_work, "install", env_override=env)
         lock1 = (exp_work / "forma.lock").read_bytes()
-        assert str(tmp_root).encode() not in lock1, "Absolute path leaked into forma.lock"
+        assert str(tmp_root).encode() not in lock1 and tmp_root.as_posix().encode() not in lock1, (
+            "Absolute path leaked into forma.lock"
+        )
         tree1 = run_cli(cli_path, exp_work, "tree", env_override=env).stdout
         assert "demo.hello@1.0.0 [direct]" in tree1
         assert "demo.shop@1.0.0 [direct] -> demo.catalog" in tree1
@@ -909,6 +958,17 @@ def cmd_verify_all(args: argparse.Namespace) -> None:
         run_cli(cli_path, moved, "install", "--frozen", env_override=env)
         assert run_cli(cli_path, moved, "tree", env_override=env).stdout == tree1
         assert (moved / "forma.lock").read_bytes() == lock1
+
+        # 5b. Verify resource checksum tamper rejection in a disposable copy.
+        tamper_copy = tmp_root / "Tamper Check"
+        shutil.copytree(moved, tamper_copy)
+        write_lf(tamper_copy / "resources" / "demo.catalog" / "client" / "main.lua", "-- tampered\n")
+        run_cli(cli_path, tamper_copy, "install", "--frozen", env_override=env, expect_ok=False)
+        tamper_check = json.loads(
+            run_cli(cli_path, tamper_copy, "check", "--json", env_override=env, expect_ok=False).stdout
+        )
+        assert tamper_check.get("ok") is False, "Expected forma check --json to reject tampered resource"
+        checksum_tamper_rejected = True
 
         # 6. Exercise every scenario mutation and operator permission fixture.
         op_dir = tmp_root / "operator-settings"
@@ -994,9 +1054,13 @@ def cmd_verify_all(args: argparse.Namespace) -> None:
         "ok": True,
         "sdkVersion": SDK_VERSION,
         "sdkCommit": SDK_COMMIT,
+        "sdkDistributionCommit": SDK_DISTRIBUTION_COMMIT,
         "sdkFingerprint": SDK_FINGERPRINT,
+        "cliCommit": CLI_COMMIT,
+        "formaCommit": FORMA_COMMIT,
         "sdkLinkedCheck": sdk_linked,
         "luaTestSyntaxChecked": lua_syntax_checked,
+        "checksumTamperRejected": checksum_tamper_rejected,
         "baselineLockSha256": sha256_bytes(lock1),
         "archives": archive_digests,
         "scenarioLocks": scenario_locks,

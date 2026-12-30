@@ -480,7 +480,7 @@ local badSku = directQuote("demo.shop", "unknown")
 assert(not badSku.success and badSku.code == "not_found")
 
 -- =========================================================================
--- Scenario 2: Granted /quote cap -> price 10, 1 display, 1 expiration
+-- Scenario 2: Granted /quote cap (10) & /quote boots (25) -> 1 display, 1 expiry
 -- =========================================================================
 h:setPermissions({ "demo.shop.view" }, {})
 h:clearLogs()
@@ -497,8 +497,21 @@ assert(countLogs(h.logs, "Quote expired: cap") == 1)
 h:advance(5000)
 assert(countLogs(h.logs, "Quote expired: cap") == 1)
 
+-- Verify /quote boots returns price 25 and expires once.
+h:clearLogs()
+local qBoots = h:executeCommand("quote", { sku = "boots" })
+assert(qBoots.success and qBoots.code == "ok")
+assert(qBoots.message == "Quote: boots costs 25")
+assert(qBoots.data.sku == "boots" and qBoots.data.price == 25 and qBoots.data.expiresMs == 1000)
+assert(countLogs(h.logs, "Quote displayed: boots costs 25") == 1)
+assert(countLogs(h.logs, "Quote expired: boots") == 0)
+h:advance(1000)
+assert(countLogs(h.logs, "Quote expired: boots") == 1)
+h:advance(5000)
+assert(countLogs(h.logs, "Quote expired: boots") == 1)
+
 -- =========================================================================
--- Scenario 3: Price change 10 -> 12
+-- Scenario 3: Price change 10 -> 12 (boots remains 25)
 -- =========================================================================
 assert(h:reloadCatalogWithDependent(withPrice(CATALOG_SRC, 12), SHOP_SRC, { "demo.catalog" }))
 h:clearLogs()
@@ -507,6 +520,12 @@ assert(q12.success and q12.message == "Quote: cap costs 12" and q12.data.price =
 assert(countLogs(h.logs, "Quote displayed: cap costs 12") == 1)
 h:advance(1000)
 assert(countLogs(h.logs, "Quote expired: cap") == 1)
+
+h:clearLogs()
+local qBootsAfter12 = h:executeCommand("quote", { sku = "boots" })
+assert(qBootsAfter12.success and qBootsAfter12.message == "Quote: boots costs 25" and qBootsAfter12.data.price == 25)
+h:advance(1000)
+assert(countLogs(h.logs, "Quote expired: boots") == 1)
 
 -- =========================================================================
 -- Scenario 4: Intentional startup failure (live rollback + cold start fail)

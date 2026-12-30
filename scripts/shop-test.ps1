@@ -1,0 +1,553 @@
+<#
+.SYNOPSIS
+    Isolated Windows PowerShell automation for the Forma Framework 1.0.0 shop test fixture.
+
+.DESCRIPTION
+    Manages an isolated working copy of the three-resource shop experience (demo.hello,
+    demo.catalog, demo.shop) and an isolated external test-only operator permissions directory.
+    - Never requires manual JSON editing.
+    - Never modifies normal player permissions or default user AppData/LocalAppData roots.
+    - Never mutates the bundled pristine experience or repository default fixtures.
+    - Never bundles production credentials or grants unrequested resource capabilities.
+#>
+param(
+    [Parameter(Mandatory = $true)]
+    [ValidateSet(
+        "setup",
+        "grant-permission",
+        "revoke-permission",
+        "price-12",
+        "startup-failure",
+        "price-14",
+        "rapid-edits",
+        "remove-dependency",
+        "reset",
+        "cleanup",
+        "verify-offline"
+    )]
+    [string]$Action,
+
+    [Parameter(Mandatory = $false)]
+    [string]$WorkDir = "",
+
+    [Parameter(Mandatory = $false)]
+    [string]$OperatorDir = "",
+
+    [Parameter(Mandatory = $false)]
+    [string]$Cli = "forma.exe",
+
+    [Parameter(Mandatory = $false)]
+    [ValidateSet("edge", "absent")]
+    [string]$Mode = "edge",
+
+    [Parameter(Mandatory = $false)]
+    [int]$DelayMs = 25,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$ExplicitDeny,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$SkipCliSync,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$RemoveWorkDir
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$RootDir = Split-Path -Parent $ScriptDir
+$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$PermissionName = "demo.shop.view"
+$PermissionRegex = "^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$"
+
+function Resolve-SourceExperience {
+    $bundled = Join-Path $RootDir "experience"
+    if (Test-Path (Join-Path $bundled "experience.toml")) {
+        return (Resolve-Path $bundled).Path
+    }
+    $repoFixture = Join-Path (Join-Path $RootDir "fixtures") "shop"
+    if (Test-Path (Join-Path $repoFixture "experience.toml")) {
+        return (Resolve-Path $repoFixture).Path
+    }
+    throw "Could not locate pristine shop experience under '$RootDir'."
+}
+
+function Normalize-FullPath([string]$PathValue) {
+    return [System.IO.Path]::GetFullPath($PathValue).TrimEnd('\', '/')
+}
+
+function Test-PathIsWithin([string]$Child, [string]$Parent) {
+    if ([string]::IsNullOrWhiteSpace($Parent)) {
+        return $false
+    }
+    $c = (Normalize-FullPath $Child).ToLowerInvariant()
+    $p = (Normalize-FullPath $Parent).ToLowerInvariant()
+    return ($c -eq $p) -or $c.StartsWith($p + "\") -or $c.StartsWith($p + "/")
+}
+
+function Assert-SafeWorkDir([string]$TargetWorkDir, [string]$PristineSource) {
+    if ([string]::IsNullOrWhiteSpace($TargetWorkDir)) {
+        throw "Provide -WorkDir pointing to an isolated test directory outside the bundle and repo defaults."
+    }
+    $full = Normalize-FullPath $TargetWorkDir
+    if (Test-PathIsWithin $full $PristineSource) {
+        throw "Refusing to use pristine source directory as -WorkDir: $full"
+    }
+    $repoDefaults = Join-Path (Join-Path $RootDir "fixtures") "shop"
+    if ((Test-Path $repoDefaults) -and (Test-PathIsWithin $full $repoDefaults)) {
+        throw "Refusing to mutate repository default fixtures: $full"
+    }
+}
+
+function Assert-SafeOperatorDir([string]$TargetOpDir, [string]$ExperienceDir) {
+    if ([string]::IsNullOrWhiteSpace($TargetOpDir)) {
+        throw "Provide -OperatorDir (or -WorkDir) for isolated test-only operator permissions."
+    }
+    $full = Normalize-FullPath $TargetOpDir
+    foreach ($protected in @($env:APPDATA, $env:LOCALAPPDATA, (Join-Path $HOME ".forma"))) {
+        if (-not [string]::IsNullOrWhiteSpace($protected) -and (Test-PathIsWithin $full $protected)) {
+            throw "Refusing to modify normal user/player profile path '$full'. Use an isolated test directory outside AppData/LocalAppData."
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ExperienceDir) -and (Test-PathIsWithin $full $ExperienceDir)) {
+        throw "Operator permissions directory '$full' must stay outside the experience directory '$ExperienceDir'."
+    }
+    if ((Test-Path (Join-Path $full "experience.toml")) -or (Test-Path (Join-Path $full "package.toml"))) {
+        throw "Refusing to write permissions.json inside a project or package directory: $full"
+    }
+}
+
+function Write-Utf8Lf([string]$PathValue, [string]$Content) {
+    $parent = Split-Path -Parent $PathValue
+    if (-not [string]::IsNullOrWhiteSpace($parent) -and -not (Test-Path $parent)) {
+        New-Item -ItemType Directory -Path $parent -Force | Out-Null
+    }
+    $lf = $Content.Replace("`r`n", "`n").Replace("`r", "`n")
+    [System.IO.File]::WriteAllText($PathValue, $lf, $Utf8NoBom)
+}
+
+function Write-PermissionsAtomic([string]$TargetOpDir, [string[]]$AllowList, [string[]]$DenyList) {
+    foreach ($entry in @($AllowList) + @($DenyList)) {
+        if ($entry -notmatch $PermissionRegex) {
+            throw "Invalid permission name '$entry'."
+        }
+    }
+    $allowUnique = @($AllowList | Select-Object -Unique)
+    $denyUnique = @($DenyList | Select-Object -Unique)
+    if ($allowUnique.Count -ne @($AllowList).Count -or $denyUnique.Count -ne @($DenyList).Count) {
+        throw "Duplicate entries are forbidden in permissions.json."
+    }
+
+    if (-not (Test-Path $TargetOpDir)) {
+        New-Item -ItemType Directory -Path $TargetOpDir -Force | Out-Null
+    }
+
+    $allowJson = if ($allowUnique.Count -eq 0) { "[]" } else { "[" + (($allowUnique | ForEach-Object { "`"$_`"" }) -join ", ") + "]" }
+    $denyJson = if ($denyUnique.Count -eq 0) { "[]" } else { "[" + (($denyUnique | ForEach-Object { "`"$_`"" }) -join ", ") + "]" }
+    $json = "{`n  `"version`": 1,`n  `"allow`": $allowJson,`n  `"deny`": $denyJson`n}`n"
+
+    $dest = Join-Path $TargetOpDir "permissions.json"
+    $tmp = Join-Path $TargetOpDir (".permissions.json.tmp." + $PID)
+    Write-Utf8Lf $tmp $json
+    Move-Item -Path $tmp -Destination $dest -Force
+    return $dest
+}
+
+function Get-FileSha256([string]$PathValue) {
+    return (Get-FileHash -Algorithm SHA256 -Path $PathValue).Hash.ToLowerInvariant()
+}
+
+function Invoke-FormaCli([string]$WorkingDir, [string]$DataDir, [string[]]$Arguments) {
+    $prevData = $env:FORMA_DATA_DIR
+    try {
+        if (-not [string]::IsNullOrWhiteSpace($DataDir)) {
+            if (-not (Test-Path $DataDir)) {
+                New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
+            }
+            $env:FORMA_DATA_DIR = Normalize-FullPath $DataDir
+        }
+        Push-Location $WorkingDir
+        try {
+            $output = & $Cli --offline @Arguments 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                throw "forma --offline $($Arguments -join ' ') failed with exit code ${LASTEXITCODE}:`n$($output -join "`n")"
+            }
+            return ($output -join "`n")
+        } finally {
+            Pop-Location
+        }
+    } finally {
+        if ($null -eq $prevData) {
+            Remove-Item Env:FORMA_DATA_DIR -ErrorAction SilentlyContinue
+        } else {
+            $env:FORMA_DATA_DIR = $prevData
+        }
+    }
+}
+
+function Get-CatalogLua([int]$CapPrice, [int]$BootsPrice = 25) {
+    return @"
+-- Local test fixture quote provider (WP-01 standalone/first Shipping scope).
+local prices = {
+    cap = $CapPrice,
+    boots = $BootsPrice
+}
+
+local registered = Forma.Exports.Register("quote", function(consumer, sku)
+    if consumer ~= "demo.shop" then
+        return {
+            success = false,
+            code = "permission_denied",
+            message = "Unknown consumer"
+        }
+    end
+    if type(sku) ~= "string" or sku == "" then
+        return {
+            success = false,
+            code = "invalid_arguments",
+            message = "Expected item SKU"
+        }
+    end
+    local price = prices[sku]
+    if price == nil then
+        return {
+            success = false,
+            code = "not_found",
+            message = "Unknown product: " .. sku
+        }
+    end
+    return {
+        success = true,
+        code = "ok",
+        message = "",
+        data = {
+            sku = sku,
+            price = price
+        }
+    }
+end)
+assert(registered.success, registered.message)
+
+assert(Forma.Resources.OnStart(function()
+    Forma.Log.Info("Catalog started: cap=" .. tostring(prices.cap))
+end).success)
+
+assert(Forma.Resources.OnStop(function()
+    Forma.Exports.Unregister("quote")
+    Forma.Log.Info("Catalog stopped")
+end).success)
+"@ + "`n"
+}
+
+function Get-CatalogStartupFailureLua {
+    return @"
+-- Intentional startup failure fixture (applied only in an isolated working copy).
+Forma.Log.Error("Triggering intentional catalog startup failure")
+error("Intentional catalog startup failure")
+"@ + "`n"
+}
+
+function Get-ShopManifest([bool]$IncludeCatalogDep) {
+    $depLine = if ($IncludeCatalogDep) { "`"demo.catalog`" = `"^1.0.0`"`n" } else { "" }
+    return @"
+schema = 1
+
+[package]
+id = "demo.shop"
+name = "Demo Shop"
+type = "resource"
+version = "1.0.0"
+runtime = "^1.0.0"
+capabilities = [
+    "commands",
+    "events.emit",
+    "events.subscribe",
+    "exports.call",
+    "log",
+    "permissions.check",
+    "resources",
+    "timers",
+]
+
+[scripts]
+client = ["client/main.lua"]
+
+[dependencies]
+"@ + "`n" + $depLine
+}
+
+function Get-ExperienceManifest([bool]$DirectCatalog, [bool]$IncludeCatalogSource) {
+    $deps = New-Object System.Collections.Generic.List[string]
+    $deps.Add('"demo.hello" = "^1.0.0"')
+    if ($DirectCatalog) {
+        $deps.Add('"demo.catalog" = "^1.0.0"')
+    }
+    $deps.Add('"demo.shop" = "^1.0.0"')
+
+    $sources = New-Object System.Collections.Generic.List[string]
+    $sources.Add('"demo.hello" = "packages/hello"')
+    if ($IncludeCatalogSource) {
+        $sources.Add('"demo.catalog" = "packages/catalog"')
+    }
+    $sources.Add('"demo.shop" = "packages/shop"')
+
+    return "schema = 1`n`n[dependencies]`n" + ($deps -join "`n") + "`n`n[sources]`n" + ($sources -join "`n") + "`n"
+}
+
+function Sync-IsolatedExperience([string]$ExpDir, [string]$DataDir, [bool]$GraphChanged) {
+    if ($SkipCliSync) {
+        return $null
+    }
+    $lockPath = Join-Path $ExpDir "forma.lock"
+    if (-not (Test-Path $lockPath)) {
+        Invoke-FormaCli $ExpDir $DataDir @("install") | Out-Null
+    } elseif ($GraphChanged) {
+        Remove-Item -Path $lockPath -Force -ErrorAction SilentlyContinue
+        $resDir = Join-Path $ExpDir "resources"
+        if (Test-Path $resDir) {
+            Remove-Item -Path $resDir -Recurse -Force
+        }
+        Invoke-FormaCli $ExpDir $DataDir @("install") | Out-Null
+    } else {
+        Invoke-FormaCli $ExpDir $DataDir @("dev", "--once", "--watch-only") | Out-Null
+    }
+    Invoke-FormaCli $ExpDir $DataDir @("install", "--frozen") | Out-Null
+    $checkJson = Invoke-FormaCli $ExpDir $DataDir @("check", "--json")
+    $checkObj = $checkJson | ConvertFrom-Json
+    if (-not $checkObj.ok) {
+        throw "forma check --json failed: $checkJson"
+    }
+    $tree = Invoke-FormaCli $ExpDir $DataDir @("tree")
+    return @{
+        lockSha256 = (Get-FileSha256 $lockPath)
+        tree       = ($tree.Trim() -split "`r?`n")
+    }
+}
+
+$PristineSource = Resolve-SourceExperience
+
+if ($Action -eq "verify-offline") {
+    $tempWork = if ([string]::IsNullOrWhiteSpace($WorkDir)) {
+        Join-Path ([System.IO.Path]::GetTempPath()) ("forma-shop-ps-verify-" + [guid]::NewGuid().ToString("N"))
+    } else {
+        $WorkDir
+    }
+    try {
+        $self = $MyInvocation.MyCommand.Path
+        & $self -Action setup -WorkDir $tempWork -Cli $Cli
+        $baselineLock = Get-FileSha256 (Join-Path (Join-Path $tempWork "experience") "forma.lock")
+
+        & $self -Action grant-permission -WorkDir $tempWork
+        $permPath = Join-Path (Join-Path $tempWork "operator") "permissions.json"
+        $permDoc = Get-Content -Path $permPath -Raw | ConvertFrom-Json
+        if ($permDoc.version -ne 1 -or ($permDoc.allow -join ",") -ne $PermissionName -or $permDoc.deny.Count -ne 0) {
+            throw "Unexpected permissions.json after grant-permission"
+        }
+
+        & $self -Action price-12 -WorkDir $tempWork -Cli $Cli
+        $catLua = Join-Path (Join-Path (Join-Path (Join-Path (Join-Path $tempWork "experience") "resources") "demo.catalog") "client") "main.lua"
+        $catText = Get-Content -Path $catLua -Raw
+        if ($catText -notmatch "cap = 12," -or $catText -notmatch "boots = 25") {
+            throw "price-12 did not preserve expected catalog prices"
+        }
+
+        & $self -Action startup-failure -WorkDir $tempWork -Cli $Cli
+        if ((Get-Content -Path $catLua -Raw) -notmatch "Intentional catalog startup failure") {
+            throw "startup-failure was not installed"
+        }
+
+        & $self -Action price-14 -WorkDir $tempWork -Cli $Cli
+        $catText14 = Get-Content -Path $catLua -Raw
+        if ($catText14 -notmatch "cap = 14," -or $catText14 -notmatch "boots = 25") {
+            throw "price-14 did not preserve expected catalog prices"
+        }
+
+        & $self -Action rapid-edits -WorkDir $tempWork -Cli $Cli -DelayMs $DelayMs
+        $catText16 = Get-Content -Path $catLua -Raw
+        if ($catText16 -notmatch "cap = 16," -or $catText16 -match "cap = 15,") {
+            throw "rapid-edits did not settle on cap = 16"
+        }
+
+        & $self -Action remove-dependency -WorkDir $tempWork -Cli $Cli -Mode edge
+        & $self -Action remove-dependency -WorkDir $tempWork -Cli $Cli -Mode absent
+        & $self -Action revoke-permission -WorkDir $tempWork -ExplicitDeny
+        $revokedDoc = Get-Content -Path $permPath -Raw | ConvertFrom-Json
+        if ($revokedDoc.allow.Count -ne 0 -or ($revokedDoc.deny -join ",") -ne $PermissionName) {
+            throw "Unexpected permissions.json after revoke-permission"
+        }
+
+        & $self -Action reset -WorkDir $tempWork -Cli $Cli
+        $restoredLock = Get-FileSha256 (Join-Path (Join-Path $tempWork "experience") "forma.lock")
+        if ($restoredLock -ne $baselineLock) {
+            throw "Reset lock mismatch: expected $baselineLock, got $restoredLock"
+        }
+
+        & $self -Action cleanup -WorkDir $tempWork -Cli $Cli -RemoveWorkDir
+        if (Test-Path $tempWork) {
+            throw "Isolated working directory still exists after cleanup -RemoveWorkDir"
+        }
+        Write-Host "PowerShell offline verification passed (all isolated scenarios and cleanup verified)." -ForegroundColor Green
+    } finally {
+        if (Test-Path $tempWork) {
+            Remove-Item -Path $tempWork -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+    exit 0
+}
+
+Assert-SafeWorkDir $WorkDir $PristineSource
+$FullWorkDir = Normalize-FullPath $WorkDir
+$ExpDir = Join-Path $FullWorkDir "experience"
+$DataDir = Join-Path $FullWorkDir "forma-data"
+$EffectiveOpDir = if ([string]::IsNullOrWhiteSpace($OperatorDir)) {
+    Join-Path $FullWorkDir "operator"
+} else {
+    Normalize-FullPath $OperatorDir
+}
+
+switch ($Action) {
+    "setup" {
+        New-Item -ItemType Directory -Path $FullWorkDir -Force | Out-Null
+        New-Item -ItemType Directory -Path $EffectiveOpDir -Force | Out-Null
+        New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
+        if (Test-Path $ExpDir) {
+            Remove-Item -Path $ExpDir -Recurse -Force
+        }
+        Copy-Item -Path $PristineSource -Destination $ExpDir -Recurse -Force
+        $dotForma = Join-Path $ExpDir ".forma"
+        if (Test-Path $dotForma) {
+            Remove-Item -Path $dotForma -Recurse -Force
+        }
+        $lockPath = Join-Path $ExpDir "forma.lock"
+        if (-not $SkipCliSync) {
+            if (-not (Test-Path $lockPath)) {
+                Invoke-FormaCli $ExpDir $DataDir @("install") | Out-Null
+            }
+            Invoke-FormaCli $ExpDir $DataDir @("install", "--frozen") | Out-Null
+            $checkJson = Invoke-FormaCli $ExpDir $DataDir @("check", "--json")
+            $checkObj = $checkJson | ConvertFrom-Json
+            if (-not $checkObj.ok) {
+                throw "forma check --json failed during setup: $checkJson"
+            }
+            $tree = Invoke-FormaCli $ExpDir $DataDir @("tree")
+            Write-Host "Isolated setup ready." -ForegroundColor Green
+            Write-Host "  Experience:   $ExpDir"
+            Write-Host "  Operator dir: $EffectiveOpDir"
+            Write-Host "  FORMA_DATA_DIR: $DataDir"
+            Write-Host "  Lock SHA-256: $(Get-FileSha256 $lockPath)"
+            Write-Host $tree
+        } else {
+            Write-Host "Isolated setup copied to $ExpDir (CLI sync skipped)." -ForegroundColor Green
+        }
+    }
+
+    "grant-permission" {
+        Assert-SafeOperatorDir $EffectiveOpDir $ExpDir
+        $dest = Write-PermissionsAtomic $EffectiveOpDir @($PermissionName) @()
+        Write-Host "Granted test-only permission '$PermissionName' at $dest (SHA-256 $(Get-FileSha256 $dest))." -ForegroundColor Green
+    }
+
+    "revoke-permission" {
+        Assert-SafeOperatorDir $EffectiveOpDir $ExpDir
+        $deny = if ($ExplicitDeny) { @($PermissionName) } else { @() }
+        $dest = Write-PermissionsAtomic $EffectiveOpDir @() $deny
+        Write-Host "Revoked test-only permission '$PermissionName' at $dest (SHA-256 $(Get-FileSha256 $dest))." -ForegroundColor Yellow
+    }
+
+    "price-12" {
+        $catLua = Join-Path (Join-Path (Join-Path (Join-Path $ExpDir "packages") "catalog") "client") "main.lua"
+        Write-Utf8Lf $catLua (Get-CatalogLua 12 25)
+        $sync = Sync-IsolatedExperience $ExpDir $DataDir $false
+        Write-Host "Applied price-12 (cap=12, boots=25). Expected: /quote cap -> 'Quote: cap costs 12', /quote boots -> 'Quote: boots costs 25'." -ForegroundColor Green
+        if ($null -ne $sync) { Write-Host "  Lock SHA-256: $($sync.lockSha256)" }
+    }
+
+    "startup-failure" {
+        $catLua = Join-Path (Join-Path (Join-Path (Join-Path $ExpDir "packages") "catalog") "client") "main.lua"
+        Write-Utf8Lf $catLua (Get-CatalogStartupFailureLua)
+        $sync = Sync-IsolatedExperience $ExpDir $DataDir $false
+        Write-Host "Applied intentional startup-failure in isolated demo.catalog. Expected: live reload fails with 'Intentional catalog startup failure' and keeps price 12 active." -ForegroundColor Yellow
+        if ($null -ne $sync) { Write-Host "  Lock SHA-256: $($sync.lockSha256)" }
+    }
+
+    "price-14" {
+        $catLua = Join-Path (Join-Path (Join-Path (Join-Path $ExpDir "packages") "catalog") "client") "main.lua"
+        Write-Utf8Lf $catLua (Get-CatalogLua 14 25)
+        $sync = Sync-IsolatedExperience $ExpDir $DataDir $false
+        Write-Host "Applied price-14 correction (cap=14, boots=25). Expected: /quote cap -> 'Quote: cap costs 14'." -ForegroundColor Green
+        if ($null -ne $sync) { Write-Host "  Lock SHA-256: $($sync.lockSha256)" }
+    }
+
+    "rapid-edits" {
+        $catLua = Join-Path (Join-Path (Join-Path (Join-Path $ExpDir "packages") "catalog") "client") "main.lua"
+        Write-Utf8Lf $catLua (Get-CatalogLua 15 25)
+        if ($DelayMs -gt 0) {
+            Start-Sleep -Milliseconds $DelayMs
+        }
+        Write-Utf8Lf $catLua (Get-CatalogLua 16 25)
+        $sync = Sync-IsolatedExperience $ExpDir $DataDir $false
+        $installedCat = Join-Path (Join-Path (Join-Path (Join-Path $ExpDir "resources") "demo.catalog") "client") "main.lua"
+        if (-not $SkipCliSync -and (Test-Path $installedCat)) {
+            $txt = Get-Content -Path $installedCat -Raw
+            if ($txt -notmatch "cap = 16," -or $txt -match "cap = 15,") {
+                throw "Installed demo.catalog did not settle on final rapid edit price 16."
+            }
+        }
+        Write-Host "Applied rapid-edits (cap 15 -> 16 after ${DelayMs}ms). Expected: 1 command, 1 response ('Quote: cap costs 16'), 1 display, 1 expiration, 0 price-15 logs." -ForegroundColor Green
+        if ($null -ne $sync) { Write-Host "  Lock SHA-256: $($sync.lockSha256)" }
+    }
+
+    "remove-dependency" {
+        $shopToml = Join-Path (Join-Path (Join-Path $ExpDir "packages") "shop") "package.toml"
+        $expToml = Join-Path $ExpDir "experience.toml"
+        Write-Utf8Lf $shopToml (Get-ShopManifest $false)
+        if ($Mode -eq "edge") {
+            Write-Utf8Lf $expToml (Get-ExperienceManifest $true $true)
+            $expectedCode = "dependency_failed"
+        } else {
+            Write-Utf8Lf $expToml (Get-ExperienceManifest $false $false)
+            $expectedCode = "missing_resource"
+        }
+        $sync = Sync-IsolatedExperience $ExpDir $DataDir $true
+        Write-Host "Applied remove-dependency (mode=$Mode). Expected: /quote cap fails with code '$expectedCode'." -ForegroundColor Yellow
+        if ($null -ne $sync) { Write-Host "  Lock SHA-256: $($sync.lockSha256)" }
+    }
+
+    "reset" {
+        $catLua = Join-Path (Join-Path (Join-Path (Join-Path $ExpDir "packages") "catalog") "client") "main.lua"
+        $shopToml = Join-Path (Join-Path (Join-Path $ExpDir "packages") "shop") "package.toml"
+        $expToml = Join-Path $ExpDir "experience.toml"
+        Write-Utf8Lf $catLua (Get-CatalogLua 10 25)
+        Write-Utf8Lf $shopToml (Get-ShopManifest $true)
+        Write-Utf8Lf $expToml (Get-ExperienceManifest $false $true)
+        $sync = Sync-IsolatedExperience $ExpDir $DataDir $true
+        Write-Host "Reset isolated experience to baseline (cap=10, boots=25, direct demo.catalog edge restored)." -ForegroundColor Green
+        if ($null -ne $sync) { Write-Host "  Lock SHA-256: $($sync.lockSha256)" }
+    }
+
+    "cleanup" {
+        Assert-SafeOperatorDir $EffectiveOpDir $ExpDir
+        $permPath = Join-Path $EffectiveOpDir "permissions.json"
+        if (Test-Path $permPath) {
+            Remove-Item -Path $permPath -Force
+            Write-Host "Removed isolated test-only permissions file: $permPath" -ForegroundColor Green
+        }
+        if ($RemoveWorkDir) {
+            if (Test-Path $FullWorkDir) {
+                Remove-Item -Path $FullWorkDir -Recurse -Force
+                Write-Host "Removed isolated working directory: $FullWorkDir" -ForegroundColor Green
+            }
+        } elseif (Test-Path $ExpDir) {
+            $catLua = Join-Path (Join-Path (Join-Path (Join-Path $ExpDir "packages") "catalog") "client") "main.lua"
+            $shopToml = Join-Path (Join-Path (Join-Path $ExpDir "packages") "shop") "package.toml"
+            $expToml = Join-Path $ExpDir "experience.toml"
+            Write-Utf8Lf $catLua (Get-CatalogLua 10 25)
+            Write-Utf8Lf $shopToml (Get-ShopManifest $true)
+            Write-Utf8Lf $expToml (Get-ExperienceManifest $false $true)
+            Sync-IsolatedExperience $ExpDir $DataDir $true | Out-Null
+            Write-Host "Restored baseline in $ExpDir and removed test-only permissions." -ForegroundColor Green
+        }
+    }
+}
