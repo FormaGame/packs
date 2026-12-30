@@ -138,30 +138,113 @@ try {
     Write-Host "[PASS] 3. Existing directories and unrelated files preserved across setup/verify-offline/cleanup" -ForegroundColor Green
 
     # -------------------------------------------------------------------------
-    # 4. Protected profile directory rejection
+    # 4. Protected profile directory rejection & direct unit checks
     # -------------------------------------------------------------------------
-    $protectedTargets = @()
+    $homeDir = if (-not [string]::IsNullOrWhiteSpace($HOME)) { $HOME } else { $env:USERPROFILE }
+    $protectedUnitResult = & {
+        . $ScriptPath
+        $roots = @(Get-ProtectedProfileRoots)
+        if ($roots.Count -lt 3) {
+            throw "Expected at least 3 protected profile roots, got $($roots.Count)"
+        }
+        foreach ($r in $roots) {
+            if (-not ($r -is [string]) -or [string]::IsNullOrWhiteSpace($r)) {
+                throw "Expected individual non-empty string in Get-ProtectedProfileRoots"
+            }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+            if (-not (Test-IsProtectedProfilePath $env:LOCALAPPDATA)) {
+                throw "LOCALAPPDATA itself must be rejected"
+            }
+            if (-not (Test-IsProtectedProfilePath (Join-Path $env:LOCALAPPDATA "Temp\child"))) {
+                throw "Descendant of LOCALAPPDATA must be rejected"
+            }
+            $similarLocal = ($env:LOCALAPPDATA.TrimEnd('\', '/')) + "-unrelated"
+            if (Test-IsProtectedProfilePath $similarLocal) {
+                throw "Unrelated sibling with similar LOCALAPPDATA prefix must remain valid: $similarLocal"
+            }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($env:APPDATA)) {
+            if (-not (Test-IsProtectedProfilePath $env:APPDATA)) {
+                throw "APPDATA itself must be rejected"
+            }
+            if (-not (Test-IsProtectedProfilePath (Join-Path $env:APPDATA "Forma\child"))) {
+                throw "Descendant of APPDATA must be rejected"
+            }
+            $similarRoaming = ($env:APPDATA.TrimEnd('\', '/')) + "-unrelated"
+            if (Test-IsProtectedProfilePath $similarRoaming) {
+                throw "Unrelated sibling with similar APPDATA prefix must remain valid: $similarRoaming"
+            }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($homeDir)) {
+            $dotForma = Join-Path $homeDir ".forma"
+            if (-not (Test-IsProtectedProfilePath $dotForma)) {
+                throw "HOME/.forma itself must be rejected"
+            }
+            if (-not (Test-IsProtectedProfilePath (Join-Path $dotForma "nested\child"))) {
+                throw "Descendant of HOME/.forma must be rejected"
+            }
+            $similarForma = Join-Path $homeDir ".forma-unrelated"
+            if (Test-IsProtectedProfilePath $similarForma) {
+                throw "Unrelated directory with similar .forma prefix must remain valid: $similarForma"
+            }
+        }
+        return "PROTECTED_ROOTS_UNIT_OK"
+    }
+    Assert-True ($protectedUnitResult -eq "PROTECTED_ROOTS_UNIT_OK") "Protected roots unit check failed"
+
+    $protectedRoots = @()
+    $protectedDescendants = @()
     if (-not [string]::IsNullOrWhiteSpace($env:APPDATA)) {
-        $protectedTargets += (Join-Path $env:APPDATA ("forma-reject-" + [guid]::NewGuid().ToString("N")))
+        $protectedRoots += $env:APPDATA
+        $protectedDescendants += (Join-Path $env:APPDATA ("forma-reject-" + [guid]::NewGuid().ToString("N")))
     }
     if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
-        $protectedTargets += (Join-Path $env:LOCALAPPDATA ("forma-reject-" + [guid]::NewGuid().ToString("N")))
+        $protectedRoots += $env:LOCALAPPDATA
+        $protectedDescendants += (Join-Path $env:LOCALAPPDATA ("forma-reject-" + [guid]::NewGuid().ToString("N")))
     }
-    $homeDir = if (-not [string]::IsNullOrWhiteSpace($HOME)) { $HOME } else { $env:USERPROFILE }
     if (-not [string]::IsNullOrWhiteSpace($homeDir)) {
-        $protectedTargets += (Join-Path (Join-Path $homeDir ".forma") ("forma-reject-" + [guid]::NewGuid().ToString("N")))
+        $dotFormaRoot = Join-Path $homeDir ".forma"
+        $protectedRoots += $dotFormaRoot
+        $protectedDescendants += (Join-Path $dotFormaRoot ("forma-reject-" + [guid]::NewGuid().ToString("N")))
     }
-    Assert-True ($protectedTargets.Count -gt 0) "Expected at least one protected profile root to test"
-    foreach ($prot in $protectedTargets) {
+    Assert-True ($protectedDescendants.Count -gt 0) "Expected at least one protected profile root to test"
+
+    # Protected roots themselves must be rejected without creating/modifying files
+    foreach ($protRoot in $protectedRoots) {
+        $existedBefore = Test-Path -LiteralPath $protRoot
+        Assert-Fails {
+            & $ScriptPath -Action setup -WorkDir $protRoot -Cli $Cli
+        } "setup must reject protected root $protRoot"
+        Assert-Fails {
+            & $ScriptPath -Action grant-permission -WorkDir (Join-Path $TestRoot "safe-unused") -OperatorDir $protRoot
+        } "grant-permission must reject protected root OperatorDir $protRoot"
+        if (-not $existedBefore) {
+            Assert-True (-not (Test-Path -LiteralPath $protRoot)) "Nonexistent protected root must not be created: $protRoot"
+        } else {
+            Assert-True (-not (Test-Path -LiteralPath (Join-Path $protRoot ".forma-shop-test-owner.json"))) "Protected root must not be modified with owner marker: $protRoot"
+            Assert-True (-not (Test-Path -LiteralPath (Join-Path $protRoot "permissions.json"))) "Protected root must not be modified with permissions.json: $protRoot"
+        }
+    }
+
+    # Descendants of protected roots must be rejected and never created
+    foreach ($prot in $protectedDescendants) {
         Assert-Fails {
             & $ScriptPath -Action setup -WorkDir $prot -Cli $Cli
         } "setup must reject protected profile path $prot"
         Assert-Fails {
             & $ScriptPath -Action grant-permission -WorkDir (Join-Path $TestRoot "safe-unused") -OperatorDir $prot
         } "grant-permission must reject protected profile OperatorDir $prot"
-        Assert-True (-not (Test-Path -LiteralPath $prot)) "Protected path must not be created: $prot"
+        Assert-True (-not (Test-Path -LiteralPath $prot)) "Protected descendant must not be created: $prot"
     }
-    Write-Host "[PASS] 4. Protected profile directories (AppData, LocalAppData, .forma) rejected" -ForegroundColor Green
+
+    # Unrelated directory with similar .forma prefix remains valid end-to-end
+    $similarPrefixWork = Join-Path $TestRoot ".forma-unrelated-work"
+    $similarOwner = [guid]::NewGuid().ToString("N")
+    & $ScriptPath -Action setup -WorkDir $similarPrefixWork -Cli $Cli -OwnerId $similarOwner
+    & $ScriptPath -Action cleanup -WorkDir $similarPrefixWork -Cli $Cli -RemoveWorkDir -OwnerId $similarOwner
+    Assert-True (-not (Test-Path -LiteralPath $similarPrefixWork)) "Similar-prefix safe workspace must clean up cleanly"
+    Write-Host "[PASS] 4. Protected profile roots, descendants, string types, and similar-prefix allowance verified" -ForegroundColor Green
 
     # -------------------------------------------------------------------------
     # 5. Failed setup cleanup

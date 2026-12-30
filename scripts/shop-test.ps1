@@ -123,12 +123,15 @@ function Get-ProtectedProfileRoots {
         $roots.Add((Join-Path (Join-Path $homeDir "AppData") "Local"))
         $roots.Add((Join-Path (Join-Path $homeDir "AppData") "Roaming"))
     }
-    return ,([string[]]$roots.ToArray())
+    return $roots.ToArray()
 }
 
 function Test-IsProtectedProfilePath([string]$PathValue) {
     $full = Normalize-FullPath $PathValue
     foreach ($protected in @(Get-ProtectedProfileRoots)) {
+        if (-not ($protected -is [string])) {
+            throw "Get-ProtectedProfileRoots must yield individual strings, got $($protected.GetType().FullName)."
+        }
         if (Test-PathIsWithin $full $protected) {
             return $true
         }

@@ -223,6 +223,8 @@ class ShopScenariosUnitTests(unittest.TestCase):
         self.assertIn("-LiteralPath", shop_ps)
         self.assertIn("-cnotmatch", shop_ps)
         self.assertIn("[string[]]$deny = @()", shop_ps)
+        self.assertIn("return $roots.ToArray()", shop_ps)
+        self.assertNotIn("return ,(", shop_ps)
         self.assertIn("demo.shop.view", shop_ps)
         self.assertIn("verify-offline", shop_ps)
 
@@ -232,6 +234,8 @@ class ShopScenariosUnitTests(unittest.TestCase):
             "explicit-safe-verify",
             "existing-unrelated",
             "keep-me.txt",
+            "PROTECTED_ROOTS_UNIT_OK",
+            ".forma-unrelated",
             "failed-fresh-setup",
             "owned-good",
             "0x00E9",
