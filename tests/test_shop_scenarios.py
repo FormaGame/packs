@@ -194,15 +194,44 @@ class ShopScenariosUnitTests(unittest.TestCase):
         self.assertIn("windows-2025", wf)
         self.assertIn("name: forma-shop-test-1.0.0", wf)
         self.assertIn("shop-test.ps1", wf)
+        self.assertIn("RUNNER_TEMP", wf)
+        self.assertIn("-WorkDir", wf)
+        self.assertIn("test_shop_test_ps1.ps1", wf)
 
     def test_powershell_script_safety_guards_and_lf(self):
-        ps_bytes = (ROOT / "scripts" / "shop-test.ps1").read_bytes()
-        self.assertNotIn(b"\r\n", ps_bytes)
-        ps_text = ps_bytes.decode("utf-8")
-        self.assertIn("$env:APPDATA", ps_text)
-        self.assertIn("$env:LOCALAPPDATA", ps_text)
-        self.assertIn("demo.shop.view", ps_text)
-        self.assertIn("verify-offline", ps_text)
+        for rel in ("scripts/shop-test.ps1", "scripts/run_windows_scenarios.ps1", "tests/test_shop_test_ps1.ps1"):
+            ps_bytes = (ROOT / rel).read_bytes()
+            self.assertNotIn(b"\r\n", ps_bytes, f"Expected LF line endings in {rel}")
+        shop_ps = (ROOT / "scripts" / "shop-test.ps1").read_text(encoding="utf-8")
+        run_ps = (ROOT / "scripts" / "run_windows_scenarios.ps1").read_text(encoding="utf-8")
+        test_ps = (ROOT / "tests" / "test_shop_test_ps1.ps1").read_text(encoding="utf-8")
+
+        # Never use GetTempPath() for default Windows workspaces (resolves under LOCALAPPDATA).
+        self.assertNotIn("GetTempPath", shop_ps)
+        self.assertNotIn("GetTempPath", run_ps)
+
+        # Protected profile roots, ownership markers, and literal-path Unicode/spaces safety.
+        self.assertIn("$env:APPDATA", shop_ps)
+        self.assertIn("$env:LOCALAPPDATA", shop_ps)
+        self.assertIn(".forma-shop-test-owner.json", shop_ps)
+        self.assertIn("Remove-OwnedWorkspace", shop_ps)
+        self.assertIn("-LiteralPath", shop_ps)
+        self.assertIn("demo.shop.view", shop_ps)
+        self.assertIn("verify-offline", shop_ps)
+
+        # Verify all 8 required regression categories are present in tests/test_shop_test_ps1.ps1.
+        for marker in (
+            "GetTempPath",
+            "explicit-safe-verify",
+            "existing-unrelated",
+            "keep-me.txt",
+            "failed-fresh-setup",
+            "owned-good",
+            "0x00E9",
+            "grant-permission",
+            "revoke-permission",
+        ):
+            self.assertIn(marker, test_ps)
 
 
 if __name__ == "__main__":

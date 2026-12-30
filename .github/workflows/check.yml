@@ -130,9 +130,16 @@ jobs:
               Pop-Location
           }
 
-          # Execute the shipped PowerShell automation in isolated offline verification mode
-          & (Join-Path (Join-Path $bundle 'scripts') 'shop-test.ps1') -Action verify-offline -Cli $cli
+          # Execute the shipped PowerShell automation in an explicit isolated RUNNER_TEMP workspace
+          $ciWorkDir = Join-Path $env:RUNNER_TEMP ('forma-shop-verify-' + [guid]::NewGuid().ToString('N'))
+          & (Join-Path (Join-Path $bundle 'scripts') 'shop-test.ps1') -Action verify-offline -WorkDir $ciWorkDir -Cli $cli
           if ($LASTEXITCODE -ne 0) { throw 'shop-test.ps1 verify-offline failed' }
+          if (Test-Path -LiteralPath $ciWorkDir) { throw "CI verify workspace was not cleaned up: $ciWorkDir" }
+
+          # Run full PowerShell safety, cleanup, Unicode/spaces, and permission regression suite
+          $psTestRoot = Join-Path $env:RUNNER_TEMP ('forma-shop-ps-tests-' + [guid]::NewGuid().ToString('N'))
+          & tests/test_shop_test_ps1.ps1 -Cli $cli -ScriptPath (Join-Path (Join-Path $bundle 'scripts') 'shop-test.ps1') -TestRoot $psTestRoot
+          if ($LASTEXITCODE -ne 0) { throw 'test_shop_test_ps1.ps1 failed' }
       - name: Verify deterministic Windows test bundle archive
         shell: python {0}
         run: |
