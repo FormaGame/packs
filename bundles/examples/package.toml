@@ -1,0 +1,13 @@
+schema = 1
+
+[package]
+id = "forma.examples"
+name = "Examples"
+type = "bundle"
+version = "1.0.0"
+
+
+[dependencies]
+"forma.hello" = "^1.0"
+"forma.example-commands" = "^1.0"
+"forma.example-dependencies" = "^1.0"

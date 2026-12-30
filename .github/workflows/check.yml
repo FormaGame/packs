@@ -1,0 +1,28 @@
+name: Package compatibility
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: FormaGame/cli
+          ref: bc795a70d2a0d66be016833132632583e6478419
+          path: .cli
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config lua5.4
+      - run: cargo build --locked --manifest-path .cli/Cargo.toml
+      - run: find resources fixtures/shop tests -name '*.lua' -print0 | xargs -0 -n1 luac5.4 -p
+      - run: lua5.4 tests/shop_behavior.lua
+      - run: python3 scripts/check.py --cli .cli/target/debug/forma
+      - run: python3 scripts/fixtures.py --cli .cli/target/debug/forma
+      - run: diff -u fixtures/expected.json fixtures/generated/expected.json
+      - name: Verify relocation and deterministic fixture output
+        run: |
+          python3 scripts/fixtures.py --cli .cli/target/debug/forma --output "$RUNNER_TEMP/second copy"
+          diff -ru fixtures/generated "$RUNNER_TEMP/second copy"

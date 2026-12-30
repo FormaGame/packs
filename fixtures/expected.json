@@ -1,0 +1,163 @@
+{
+  "broken-toml": {
+    "accepted": false,
+    "check_with_lua54": false,
+    "command": "validate resources/forma.hello",
+    "native_discovery": "reject broken-toml or integrity mismatch",
+    "runtime": "do not run"
+  },
+  "capabilities": {
+    "accepted": true,
+    "check_with_lua54": true,
+    "command": "install --frozen",
+    "native_discovery": "accept",
+    "runtime": "declarations confer no grants"
+  },
+  "capability-unknown": {
+    "accepted": true,
+    "check_with_lua54": true,
+    "command": "install --frozen",
+    "native_discovery": "accept",
+    "runtime": "runtime policy pending. No grant or automatic execution"
+  },
+  "checksum": {
+    "accepted": false,
+    "check_with_lua54": false,
+    "command": "tree",
+    "native_discovery": "reject invalid checksum",
+    "runtime": "do not run"
+  },
+  "client-only": {
+    "accepted": true,
+    "check_with_lua54": true,
+    "command": "install --frozen",
+    "native_discovery": "accept",
+    "runtime": "eligible"
+  },
+  "direct": {
+    "accepted": true,
+    "check_with_lua54": true,
+    "command": "install --frozen",
+    "native_discovery": "accept",
+    "runtime": "eligible"
+  },
+  "empty": {
+    "accepted": true,
+    "check_with_lua54": true,
+    "command": "install --frozen",
+    "native_discovery": "accept",
+    "runtime": "eligible"
+  },
+  "hello": {
+    "accepted": true,
+    "check_with_lua54": true,
+    "command": "install --frozen",
+    "native_discovery": "accept",
+    "runtime": "eligible"
+  },
+  "incorrect-id": {
+    "accepted": false,
+    "check_with_lua54": false,
+    "command": "install --frozen",
+    "native_discovery": "reject incorrect-id or integrity mismatch",
+    "runtime": "do not run"
+  },
+  "invalid-dependency": {
+    "accepted": false,
+    "check_with_lua54": false,
+    "command": "validate resources/forma.hello",
+    "native_discovery": "reject invalid-dependency or integrity mismatch",
+    "runtime": "do not run"
+  },
+  "invalid-version": {
+    "accepted": false,
+    "check_with_lua54": false,
+    "command": "validate resources/forma.hello",
+    "native_discovery": "reject invalid-version or integrity mismatch",
+    "runtime": "do not run"
+  },
+  "lua-syntax": {
+    "accepted": true,
+    "check_with_lua54": false,
+    "command": "install --frozen",
+    "native_discovery": "accept",
+    "runtime": "compile error. Never execute"
+  },
+  "missing-dependency": {
+    "accepted": false,
+    "check_with_lua54": false,
+    "command": "install --frozen",
+    "native_discovery": "reject missing-dependency or integrity mismatch",
+    "runtime": "do not run"
+  },
+  "missing-script": {
+    "accepted": false,
+    "check_with_lua54": false,
+    "command": "validate resources/forma.hello",
+    "native_discovery": "reject missing-script or integrity mismatch",
+    "runtime": "do not run"
+  },
+  "modified": {
+    "accepted": false,
+    "check_with_lua54": false,
+    "command": "install --frozen",
+    "native_discovery": "reject integrity mismatch",
+    "runtime": "do not run"
+  },
+  "multiple": {
+    "accepted": true,
+    "check_with_lua54": true,
+    "command": "install --frozen",
+    "native_discovery": "accept",
+    "runtime": "eligible"
+  },
+  "nested-bundles": {
+    "accepted": true,
+    "check_with_lua54": true,
+    "command": "install --frozen",
+    "native_discovery": "accept",
+    "runtime": "eligible"
+  },
+  "order": {
+    "accepted": true,
+    "check_with_lua54": true,
+    "command": "install --frozen",
+    "native_discovery": "accept",
+    "runtime": "shared/z, shared/a, client/main, client/b. Never server/private"
+  },
+  "runtime": {
+    "accepted": true,
+    "check_with_lua54": true,
+    "command": "install --frozen",
+    "native_discovery": "accept",
+    "runtime": "requires runtime 0.1.x"
+  },
+  "runtime-incompatible": {
+    "accepted": true,
+    "check_with_lua54": true,
+    "command": "install --frozen",
+    "native_discovery": "accept",
+    "runtime": "runtime policy pending. No grant or automatic execution"
+  },
+  "shared-client": {
+    "accepted": true,
+    "check_with_lua54": true,
+    "command": "install --frozen",
+    "native_discovery": "accept",
+    "runtime": "eligible"
+  },
+  "shared-dependency": {
+    "accepted": true,
+    "check_with_lua54": true,
+    "command": "install --frozen",
+    "native_discovery": "accept",
+    "runtime": "eligible"
+  },
+  "update": {
+    "accepted": true,
+    "check_with_lua54": true,
+    "command": "install --frozen",
+    "native_discovery": "accept",
+    "runtime": "eligible"
+  }
+}

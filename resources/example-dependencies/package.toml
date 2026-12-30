@@ -1,0 +1,15 @@
+schema = 1
+
+[package]
+id = "forma.example-dependencies"
+name = "Example Dependencies"
+type = "resource"
+version = "1.0.0"
+
+[scripts]
+shared = ["shared/setup.lua"]
+client = ["client/main.lua"]
+
+[dependencies]
+"forma.hello" = "^1.0"
+"forma.example-commands" = "^1.0"

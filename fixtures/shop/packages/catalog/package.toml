@@ -1,0 +1,14 @@
+schema = 1
+
+[package]
+id = "demo.catalog"
+name = "Demo Catalog"
+type = "resource"
+version = "1.0.0"
+runtime = "^1.0.0"
+capabilities = ["exports.register", "log", "resources"]
+
+[scripts]
+client = ["client/main.lua"]
+
+[dependencies]

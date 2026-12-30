@@ -1,0 +1,1 @@
+Use a new resource directory with a matching forma.* ID and portable LF files. Keep scripts self-contained. Include expected input and output for each command. Run scripts/check.py and scripts/fixtures.py in a fresh destination and review any changes to expected.json. CI pins the published CLI source on main at bc795a7. No publication or license grant is implied.

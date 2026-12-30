@@ -1,0 +1,13 @@
+schema = 1
+
+[package]
+id = "forma.example-commands"
+name = "Example Commands"
+type = "resource"
+version = "1.0.0"
+
+[scripts]
+client = ["client/main.lua"]
+
+[dependencies]
+"forma.hello" = "^1.0"

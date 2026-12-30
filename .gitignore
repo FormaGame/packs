@@ -1,0 +1,7 @@
+dist/
+.forma/
+experiences/*/resources/
+experiences/*/forma.lock
+fixtures/generated/
+__pycache__/
+.DS_Store

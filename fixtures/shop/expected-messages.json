@@ -1,0 +1,237 @@
+{
+  "schema": 1,
+  "fixture": "05-first-two-resource-shop",
+  "sdkVersion": "1.0.0",
+  "sdkCommit": "0b2f3c309419ea5ead47d8eec51a27ebf7aeb620",
+  "sdkFingerprint": "ad046f15d70cdcfa1028c1be59e0c8ca17897354c8ab6a79292c47a3414921cc",
+  "officialPack": false,
+  "packages": {
+    "demo.hello": {
+      "role": "starter-smoke",
+      "runtime": "^1.0.0",
+      "capabilities": ["commands", "log", "resources"]
+    },
+    "demo.catalog": {
+      "role": "provider",
+      "runtime": "^1.0.0",
+      "capabilities": ["exports.register", "log", "resources"]
+    },
+    "demo.shop": {
+      "role": "consumer",
+      "runtime": "^1.0.0",
+      "dependencies": ["demo.catalog"],
+      "capabilities": [
+        "commands",
+        "events.emit",
+        "events.subscribe",
+        "exports.call",
+        "log",
+        "permissions.check",
+        "resources",
+        "timers"
+      ]
+    }
+  },
+  "scenarios": [
+    {
+      "id": "shop.starter.hello",
+      "command": "/hello",
+      "precondition": "Clean baseline experience loaded and approved in Developer Mode.",
+      "expectedResponse": {
+        "success": true,
+        "code": "ok",
+        "message": "Greeted"
+      },
+      "expectedLogs": [
+        "Welcome to Forma!"
+      ],
+      "expectedExpirations": 0
+    },
+    {
+      "id": "shop.permission.denied_default",
+      "command": "/quote cap",
+      "precondition": "No operator permissions.json grant for demo.shop.view.",
+      "expectedResponse": {
+        "success": false,
+        "code": "permission_denied",
+        "message": "Access denied: missing demo.shop.view"
+      },
+      "expectedLogs": [],
+      "expectedExpirations": 0
+    },
+    {
+      "id": "shop.quote.baseline_10",
+      "command": "/quote cap",
+      "precondition": "Operator test-only permissions.json grants demo.shop.view via grant-permission.",
+      "expectedResponse": {
+        "success": true,
+        "code": "ok",
+        "message": "Quote: cap costs 10",
+        "data": {
+          "sku": "cap",
+          "price": 10,
+          "expiresMs": 1000
+        }
+      },
+      "expectedLogs": [
+        "Quote displayed: cap costs 10",
+        "Quote expired: cap"
+      ],
+      "expectedCommands": 1,
+      "expectedResponses": 1,
+      "expectedExpirations": 1
+    },
+    {
+      "id": "shop.quote.price_12",
+      "command": "/quote cap",
+      "precondition": "Applied price-12 fixture mutation and reloaded demo.catalog.",
+      "expectedResponse": {
+        "success": true,
+        "code": "ok",
+        "message": "Quote: cap costs 12",
+        "data": {
+          "sku": "cap",
+          "price": 12,
+          "expiresMs": 1000
+        }
+      },
+      "expectedLogs": [
+        "Quote displayed: cap costs 12",
+        "Quote expired: cap"
+      ],
+      "expectedCommands": 1,
+      "expectedResponses": 1,
+      "expectedExpirations": 1
+    },
+    {
+      "id": "shop.startup_failure.live_rollback",
+      "command": "/quote cap",
+      "precondition": "Applied startup-failure fixture mutation during live reload after price-12.",
+      "expectedReloadError": "Intentional catalog startup failure",
+      "expectedResponse": {
+        "success": true,
+        "code": "ok",
+        "message": "Quote: cap costs 12",
+        "data": {
+          "sku": "cap",
+          "price": 12,
+          "expiresMs": 1000
+        }
+      },
+      "expectedLogs": [
+        "Quote displayed: cap costs 12",
+        "Quote expired: cap"
+      ],
+      "expectedNote": "On live reload, atomic rollback preserves the prior active generation (price 12). On cold start, demo.catalog enters failed state and serves no quotes (provider_stopped or dependency_failed)."
+    },
+    {
+      "id": "shop.quote.price_14",
+      "command": "/quote cap",
+      "precondition": "Applied price-14 correction mutation and reloaded demo.catalog.",
+      "expectedResponse": {
+        "success": true,
+        "code": "ok",
+        "message": "Quote: cap costs 14",
+        "data": {
+          "sku": "cap",
+          "price": 14,
+          "expiresMs": 1000
+        }
+      },
+      "expectedLogs": [
+        "Quote displayed: cap costs 14",
+        "Quote expired: cap"
+      ],
+      "expectedCommands": 1,
+      "expectedResponses": 1,
+      "expectedExpirations": 1
+    },
+    {
+      "id": "shop.rapid_edits.15_to_16",
+      "command": "/quote cap",
+      "precondition": "Applied rapid-edits (cap=15 immediately followed by cap=16) and completed reload.",
+      "expectedResponse": {
+        "success": true,
+        "code": "ok",
+        "message": "Quote: cap costs 16",
+        "data": {
+          "sku": "cap",
+          "price": 16,
+          "expiresMs": 1000
+        }
+      },
+      "expectedLogs": [
+        "Quote displayed: cap costs 16",
+        "Quote expired: cap"
+      ],
+      "expectedCommands": 1,
+      "expectedResponses": 1,
+      "expectedExpirations": 1,
+      "forbiddenLogs": [
+        "Quote displayed: cap costs 15"
+      ]
+    },
+    {
+      "id": "shop.dependency.removed_edge",
+      "command": "/quote cap",
+      "precondition": "Applied remove-dependency (--mode edge): demo.catalog remains installed in experience.toml, removed from demo.shop direct dependencies.",
+      "expectedResponse": {
+        "success": false,
+        "code": "dependency_failed"
+      },
+      "expectedLogs": [],
+      "expectedExpirations": 0
+    },
+    {
+      "id": "shop.dependency.removed_absent",
+      "command": "/quote cap",
+      "precondition": "Applied remove-dependency (--mode absent): demo.catalog removed from both demo.shop and experience.toml.",
+      "expectedResponse": {
+        "success": false,
+        "code": "missing_resource"
+      },
+      "expectedLogs": [],
+      "expectedExpirations": 0
+    },
+    {
+      "id": "shop.permission.removed",
+      "command": "/quote cap",
+      "precondition": "Restored baseline and applied remove-permission on operator permissions.json.",
+      "expectedResponse": {
+        "success": false,
+        "code": "permission_denied",
+        "message": "Access denied: missing demo.shop.view"
+      },
+      "expectedLogs": [],
+      "expectedExpirations": 0
+    },
+    {
+      "id": "shop.restart_and_teardown",
+      "command": "/quote cap",
+      "precondition": "Restored baseline (cap=10), re-granted demo.shop.view, restarted resources, then ran teardown while a timer was pending.",
+      "expectedRestartLogs": [
+        "Shop stopped",
+        "Catalog stopped",
+        "Catalog started: cap=10",
+        "Shop started"
+      ],
+      "expectedResponseAfterRestart": {
+        "success": true,
+        "code": "ok",
+        "message": "Quote: cap costs 10",
+        "data": {
+          "sku": "cap",
+          "price": 10,
+          "expiresMs": 1000
+        }
+      },
+      "expectedTeardownLogs": [
+        "Shop stopped",
+        "Catalog stopped",
+        "demo.hello stopped cleanly"
+      ],
+      "expectedPostStopExpirations": 0,
+      "expectedOrphans": 0
+    }
+  ]
+}

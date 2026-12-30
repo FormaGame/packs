@@ -1,0 +1,14 @@
+schema = 1
+
+[package]
+id = "demo.hello"
+name = "Demo Hello Starter"
+type = "resource"
+version = "1.0.0"
+runtime = "^1.0.0"
+capabilities = ["commands", "log", "resources"]
+
+[scripts]
+client = ["client/main.lua"]
+
+[dependencies]

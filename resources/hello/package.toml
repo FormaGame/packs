@@ -1,0 +1,12 @@
+schema = 1
+
+[package]
+id = "forma.hello"
+name = "Hello"
+type = "resource"
+version = "1.0.0"
+
+[scripts]
+client = ["client/main.lua"]
+
+[dependencies]

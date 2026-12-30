@@ -1,0 +1,10 @@
+schema = 1
+
+[dependencies]
+"forma.examples" = "^1"
+
+[sources]
+"forma.hello" = "../../resources/hello"
+"forma.example-commands" = "../../resources/example-commands"
+"forma.example-dependencies" = "../../resources/example-dependencies"
+"forma.examples" = "../../bundles/examples"
