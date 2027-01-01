@@ -106,19 +106,58 @@ jobs:
           for rel in f1:
               assert (root1 / rel).read_bytes() == (root2 / rel).read_bytes(), f"diff in {rel}"
           print(f"Verified {len(f1)} deterministic fixture files on Windows.")
-      - name: Verify Framework 1.0.0 shop and voting experiences and assemble Windows artifacts
+      - name: Verify Framework 1.0.0 shop and voting experiences as a non-elevated Windows user
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $cli = (Resolve-Path '.cli\target\debug\forma.exe').Path
           $sdk = (Resolve-Path '.sdk').Path
-          python scripts/shop_scenarios.py verify-all --cli $cli --sdk $sdk
-          if ($LASTEXITCODE -ne 0) { throw 'shop_scenarios.py verify-all failed' }
-          python scripts/voting_fixture.py verify-all --cli $cli --sdk $sdk
-          if ($LASTEXITCODE -ne 0) { throw 'voting_fixture.py verify-all failed' }
-          $env:FORMA_CLI = $cli
-          python -m unittest discover -s tests -v
-          if ($LASTEXITCODE -ne 0) { throw 'unittest failed' }
+          $pythonExe = (Get-Command python).Source
+          $script = (Resolve-Path 'scripts\ci_windows_standard_user.ps1').Path
+
+          $user = 'forma' + [guid]::NewGuid().ToString('N').Substring(0, 10)
+          $secret = ConvertTo-SecureString ([guid]::NewGuid().ToString('N') + 'aA1!') -AsPlainText -Force
+          $account = New-LocalUser -Name $user -Password $secret
+          $workRoot = Join-Path $env:RUNNER_TEMP ('forma-stduser-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $workRoot -Force | Out-Null
+          $stdoutLog = Join-Path $workRoot 'stdout.log'
+          $stderrLog = Join-Path $workRoot 'stderr.log'
+          try {
+            Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $account
+            & icacls $workRoot /grant "*$($account.SID):(OI)(CI)M" /Q | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Failed to grant work directory access (icacls exit $LASTEXITCODE)" }
+            $cred = [pscredential]::new("$env:COMPUTERNAME\$user", $secret)
+            $argList = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$script`" -Python `"$pythonExe`" -Cli `"$cli`" -Sdk `"$sdk`" -WorkRoot `"$workRoot`""
+            $proc = Start-Process -FilePath "$PSHOME\pwsh.exe" `
+              -ArgumentList $argList `
+              -Credential $cred -LoadUserProfile -WorkingDirectory $pwd `
+              -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog `
+              -Wait -PassThru
+            if (Test-Path -LiteralPath $stdoutLog) {
+              Write-Host '--- Non-elevated Windows verification stdout ---'
+              Get-Content -LiteralPath $stdoutLog
+            }
+            if (Test-Path -LiteralPath $stderrLog) {
+              $errContent = Get-Content -LiteralPath $stderrLog -Raw
+              if ($errContent) {
+                Write-Host '--- Non-elevated Windows verification stderr ---'
+                Write-Host $errContent
+              }
+            }
+            if ($proc.ExitCode -ne 0) {
+              throw "Non-elevated Windows verification failed with exit code $($proc.ExitCode)"
+            }
+          } finally {
+            if (Test-Path -LiteralPath $workRoot) {
+              Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            Remove-LocalUser -SID $account.SID -ErrorAction SilentlyContinue
+          }
+      - name: Assemble Windows test artifacts and run shop PowerShell regressions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cli = (Resolve-Path '.cli\target\debug\forma.exe').Path
 
           $shopBundle = 'dist/forma-shop-test-1.0.0'
           $shopRepro = Join-Path $env:RUNNER_TEMP 'repro-shop'

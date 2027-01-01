@@ -159,3 +159,86 @@ Use the portable bundle `dist/forma-voting-test-1.0.0.zip` (or GitHub Actions ar
 3. **Reload restriction with connected players:** Native Unreal refuses live resource reload while players are connected (`restart_required`). `demo.voting` respects this restriction and provides clean `OnStop` teardown (`Commands.Unregister`, `Tasks.Cancel`, `Subscriptions.Unsubscribe`) for empty-server reload or full restart without accumulating duplicate handlers.
 4. **Manual client experience staging (pending 08H):** Clients currently launch with `-FormaExperience=C:\FormaTest\voting\experience` until automatic split client archive download lands in 08H. `demo.voting-1.0.0-client.forma` is already split, inspected, and verified free of server scripts and `demo.voting:server-only-marker:08p` in preparation for 08H.
 5. **Profile directory naming & permissions:** Both `forma-sdk/scripts/server.py` and `forma server validate` require the profile folder's leaf directory name to match `server.toml`'s `profile = "voting"` and require owner-only permissions (`chmod 700/600` on POSIX, `icacls` owner-only ACLs on Windows).
+
+---
+
+## Prompt 08P Correction — Voting Request Lifecycle & Cross-Platform CI
+
+- **Original failed commit:** `7bff603448344bdd55241b1baee182df1ae3844a`
+- **Original failed GitHub Actions run:** `https://github.com/FormaGame/packs/actions/runs/53106168011`
+  - Linux job (`164449726050`): `lua5.4: tests/voting_behavior.lua:527: assertion failed!`
+  - Windows job (`164449725729`): `forma --offline server validate --json` returned `{"code":"server_error","error":"run forma dev without elevation","ok":false,"schema":1}`
+- **Pinned baseline (unchanged):**
+  - `FormaGame/sdk`: `bb54f37f85ad1ab985b7a8fd54aa7c9be1928ed6` (distribution `bb8ca98a30bea2b4b241f271c77630236acbd1c6`)
+  - Canonical contract fingerprint: `988ffbcdd1e26da08e65daed478978c9e800847100c18da7ac03aed13e4504ac`
+  - `FormaGame/cli`: `9a7d51006c9116cee258798aea216a5222f86106`
+  - Local Lua runtime used for behavioral execution: `Lua 5.4.9` (`/opt/homebrew/opt/lua@5.4/bin/lua`)
+
+### Root Causes
+
+1. **P1 (Linux — Voting client request lifecycle):** In `fixtures/voting/experience/packages/voting/client/main.lua` (`submitRequest`), `inFlightTask = req.data` ran unconditionally *after* `Forma.Network.Request(...)` returned. When `Forma.Network.Request` invoked its completion callback synchronously before returning, the callback cleared `inFlightTask = nil`, and then `inFlightTask = req.data` restored the already-completed handle, blocking every subsequent request from that client with `conflict`. In addition, `handleVoteCommand` checked `readPublicState()` before `isMultiplayerConnected()`, reporting `unavailable` instead of `disconnected` after session drop cleared the local cache.
+2. **P2 (Windows — Elevated CI execution & ACL/negative validation gaps):**
+   - GitHub-hosted `windows-2025` runs steps elevated as `runneradmin`. The CLI's `Profile::open_private` calls `platform::private` -> `operator_sid()` -> `Identity::current()` (`src/developer/session/windows.rs`), which intentionally enforces `TokenElevation == 0` (`"run forma dev without elevation"`) and verifies owner-only SID DACLs (`verify_acl`).
+   - `scripts/voting_fixture.py`'s `enforce_private_permissions()` only applied `chmod` on POSIX and was a no-op on Windows (`os.name == "nt"`).
+   - `scripts/voting_fixture.py`'s negative `server validate` test staged the tampered profile under `bad-net` instead of `voting` and only asserted `ok is False`, allowing unrelated directory-name, ACL, or elevation errors to satisfy the negative assertion.
+
+### Files Changed & Implemented Corrections
+
+- `fixtures/voting/experience/packages/voting/client/main.lua`:
+  - Added monotonic `nextRequestId`, `activeRequestId`, and per-request `settled` tracking alongside `inFlightTask`.
+  - Only retains `inFlightTask = req.data` when `not settled and activeRequestId == requestId` and `running` is true (if `OnStop` occurred re-entrantly, cancels `req.data`).
+  - Ignores duplicate, cancelled, stale/superseded, and post-shutdown callbacks (`if settled or activeRequestId ~= requestId then return end` and `if not running then return end`).
+  - Clears `activeRequestId` and `inFlightTask` *before* calling `Forma.Tasks.Cancel(handle)` in `clearPendingTask()`.
+  - Checks `isMultiplayerConnected()` before `readPublicState()` for `/vote <option>`, `/vote close`, and `/vote reset`.
+- `fixtures/voting/server.toml`: Re-sealed `lockSha256` to `a25e175bff518730213dd1d449f9646160a272e5367014e33fb452c0becc3579` for the updated `client/main.lua`.
+- `tests/voting_behavior.lua`:
+  - Added fallback lookup for packaged `voting/experience/packages/voting/` alongside repo `fixtures/voting/...`.
+  - Added 16 explicit request-lifecycle regression cases covering: (1) immediate success, (2) immediate server rejection, (3) immediate transport rejection, (4) sequential requests from the same player, (5) pending async request, (6) duplicate submission while pending, (7) deferred completion, (8) deferred rejection, (9) timeout + recovery, (10) cancellation + recovery, (11) disconnect during pending request, (12) reconnect following cancellation, (13) `OnStop` shutdown during pending request, (14) late callback after shutdown, (15) late callback from older cancelled/timed-out request after a newer request started, and (16) zero orphaned tasks/subscriptions/commands/routes.
+- `scripts/voting_fixture.py`:
+  - Added Windows SID-based owner-only ACL enforcement (`whoami /user /fo csv /nh` + `icacls <dir> /inheritance:r /grant:r *<SID>:(OI)(CI)F /T /Q`) to `enforce_private_permissions()`.
+  - Added `assert_server_validate_rejection()` to assert exact `code == "invalid_profile"`, expected diagnostic substrings, and absence of unrelated elevation/ACL errors.
+  - Fixed negative test profile paths to use leaf directory `voting` (`neg-tampered-net/voting` for digest mismatch and `neg-invalid-route/voting` for a re-sealed profile with reserved field `sender` in `operator/network.json`), and checked `demo.missing` on missing-dependency failure.
+  - Added `voting/server.toml` discovery to `find_voting_source()`.
+- `scripts/voting-server-setup.ps1`:
+  - Switched `Set-PrivateAcl` to exact SID syntax (`*${sid}:(OI)(CI)F`) and added `Invoke-ServerValidate` checking exit code plus JSON `ok == true` and `valid == true`.
+- `scripts/ci_windows_standard_user.ps1`:
+  - New pure-ASCII LF runner that asserts non-elevated execution (`IsInRole(Administrator) == false`) and runs `shop_scenarios.py verify-all`, `voting_fixture.py verify-all`, `python -m unittest discover -s tests -v`, and `voting-server-setup.ps1` (`setup`, `grant-admin`, `revoke-admin`, `cleanup`) with isolated `TEMP`, `TMP`, and `FORMA_DATA_DIR`.
+- `.github/workflows/check.yml`:
+  - Updated `verify-windows` to create a temporary standard local Windows user (`New-LocalUser` + Built-in Users `S-1-5-32-545`, matching `FormaGame/cli`'s established pattern), execute `scripts/ci_windows_standard_user.ps1` via `Start-Process -Credential $cred -LoadUserProfile`, capture and print stdout/stderr, propagate exit codes, and clean up the temporary directory and user in `finally`, while preserving Windows deterministic packaging, `shop-test.ps1`, `test_shop_test_ps1.ps1`, and both artifact uploads.
+- `tests/test_voting_fixture.py`:
+  - Added unit tests for `assert_server_validate_rejection` (proving elevation/ACL errors cannot satisfy negative checks), mocked Windows `enforce_private_permissions` (`whoami` + `icacls` SID args), `scripts/ci_windows_standard_user.ps1` pure-ASCII LF/guards, and `invalidNetworkRouteRejected`.
+
+### Updated Artifact & Package SHA-256 Digests
+
+| Artifact / File | SHA-256 |
+| --- | --- |
+| `dist/forma-voting-test-1.0.0.zip` | `f5183f241191277625f6dae1aa722d60f2728256d360ad52265bced4827ae767` |
+| `dist/forma-voting-test-1.0.0/checksums.sha256` (28 files) | `7d8780c09e9fd598636885d37d50fc34fc11340a2d5a89e9b0ba447dece422de` |
+| `dist/forma-voting-test-1.0.0/voting/server.toml` | `1dbebc92ae1d747e776de87fae7c7a9784923769345bff4b5bf0fb1692d6ce94` |
+| `dist/forma-voting-test-1.0.0/voting/experience/forma.lock` | `a25e175bff518730213dd1d449f9646160a272e5367014e33fb452c0becc3579` |
+| `dist/forma-voting-test-1.0.0/archives/demo.voting-1.0.0.forma` | `55884713ba4b9eaea890f96569d4eba2e611173861a44062bd093325258b7af7` |
+| `dist/forma-voting-test-1.0.0/archives/demo.voting-1.0.0-client.forma` | `f519f276a2d963775704c700600eafb8e61edcc351d9b2d654bd86776ef0b80d` |
+| `dist/forma-voting-test-1.0.0/archives/demo.voting-1.0.0-server.forma` | `450b64540d5bd4d65c53b5f5fb851b83fa3bf86a22944a3f85a09eb478a12725` |
+| `dist/forma-shop-test-1.0.0.zip` | `a80e1649811308587d8a2945ae1b4c476880cb7ffa6a10d3da6bd472b95073f0` |
+| `dist/forma-shop-test-1.0.0/checksums.sha256` (36 files) | `ea5d0173d77927137cbe93af5828516de995323a15deded29ea8f717200563f5` |
+| `dist/forma-shop-test-1.0.0/experience/forma.lock` | `b59489419d34addc2fcee208c89434c8f34b1e368f78505655411ea0862e13d1` |
+
+### Post-Correction Verification Matrix
+
+| Verification Item | Status | Evidence / Notes |
+| --- | --- | --- |
+| `luac -p` across all `.lua` files (`Lua 5.4.9`) | `PASS` | 0 syntax errors |
+| `lua tests/shop_behavior.lua` (`Lua 5.4.9`, repo & packaged bundle) | `PASS` | All 9 scenarios passed, 0 orphans |
+| `lua tests/voting_behavior.lua` (`Lua 5.4.9`, repo & packaged bundle) | `PASS` | 11-step scenario + 16 request lifecycle regressions + edge cases passed, 0 orphans |
+| `FORMA_CLI=$CLI python3 -m unittest discover -s tests -v` | `PASS` | 19/19 passed (`test_shop_scenarios.py` + `test_voting_fixture.py`) |
+| `python3 scripts/check.py --cli $CLI` | `PASS` | All 4 historical `forma.*` packages verified |
+| `python3 scripts/fixtures.py --cli $CLI --check` (+ determinism diff) | `PASS` | 23 portable cases match `fixtures/expected.json` identically across two copies |
+| `python3 scripts/shop_scenarios.py verify-all --cli $CLI --sdk $SDK` | `PASS` | All scenarios, negative tamper rejection, and locks verified |
+| `python3 scripts/voting_fixture.py verify-all --cli $CLI --sdk $SDK` | `PASS` | Positive `server validate`, tampered digest negative, invalid sealed route negative, tampered checksum negative, missing dependency negative, split marker exclusion all verified |
+| `forma-sdk/scripts/server.py profile` & `forma --offline server validate --json` on packaged `voting/` | `PASS` | `Startup order ['demo.voting']`, `valid=true`, canonical fingerprint verified |
+| `forma-sdk/scripts/contract.py` (`references` + arity + role) on all voting & shop `.lua` | `PASS` | 14 client + 14 server + 0 shared/marker voting calls; 5 + 5 + 12 shop calls verified |
+| Double-build determinism & `checksums.sha256` (`forma-voting-test-1.0.0` & `forma-shop-test-1.0.0`) | `PASS` | Byte-identical directory trees and `.zip` archives; client archive verified free of server files and `demo.voting:server-only-marker:08p` |
+| `.github/workflows/check.yml` YAML & 5 `.ps1` ASCII/LF checks | `PASS` | Valid YAML; all 5 `.ps1` scripts pure ASCII, LF-only, no BOM |
+| Native Windows non-elevated `verify-windows` execution (`ci_windows_standard_user.ps1` + `icacls` + `shop-test.ps1`) | `BLOCKED` (locally on macOS) / `PENDING` (GitHub Actions) | Cannot execute Windows `New-LocalUser`/`icacls`/`pwsh` natively on macOS; ready to run once committed and pushed to GitHub Actions |
+| GitHub Actions `verify-linux` + `verify-windows` run on corrected commit | `PENDING` | Changes are uncommitted locally per instructions |
+| Real Unreal Engine packaged dedicated server + 2-client Windows multiplayer run | `PENDING` | Simulated Lua tests do not substitute for real Unreal execution; use `forma-voting-test-1.0.0` bundle and `WINDOWS_RUNBOOK.md` |

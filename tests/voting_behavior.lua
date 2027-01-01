@@ -19,7 +19,9 @@ end
 
 local BASE = fileExists("fixtures/voting/experience/packages/voting/shared/config.lua")
     and "fixtures/voting/experience/packages/voting/"
-    or "profile/experience/packages/voting/"
+    or (fileExists("voting/experience/packages/voting/shared/config.lua")
+        and "voting/experience/packages/voting/"
+        or "profile/experience/packages/voting/")
 
 local SHARED_SRC = readAll(BASE .. "shared/config.lua")
 local MARKER_SRC = readAll(BASE .. "server/marker.lua")
@@ -69,6 +71,14 @@ local function validateRouteFields(schema, payload)
         end
     end
     return true
+end
+
+local function countKeys(tbl)
+    local n = 0
+    for _ in pairs(tbl) do
+        n = n + 1
+    end
+    return n
 end
 
 local function newCluster()
@@ -283,9 +293,12 @@ local function newCluster()
             nativeSubs = {},
             subs = {},
             tasks = {},
+            cancelledTasks = 0,
             logs = {},
             onStart = {},
             onStop = {},
+            nextTransportReject = nil,
+            lastRequestCallback = nil,
         }
         self.clients[playerId] = c
 
@@ -328,9 +341,15 @@ local function newCluster()
             },
             Network = {
                 Request = function(topic, payload, done)
+                    c.lastRequestCallback = done
+                    if c.nextTransportReject ~= nil then
+                        local rej = c.nextTransportReject
+                        c.nextTransportReject = nil
+                        return deepCopy(rej)
+                    end
                     if not c.connected then return fail("disconnected", "Not connected") end
                     local th = newHandle("task")
-                    local task = { handle = th, cancelled = false, completed = false, done = done }
+                    local task = { handle = th, cancelled = false, completed = false, done = done, topic = topic, payload = deepCopy(payload) }
                     c.tasks[th] = task
                     local function deliver()
                         if task.cancelled or task.completed then return end
@@ -353,6 +372,7 @@ local function newCluster()
                     if not t then return fail("invalid_handle") end
                     t.cancelled = true
                     c.tasks[handle] = nil
+                    c.cancelledTasks = c.cancelledTasks + 1
                     return ok()
                 end,
             },
@@ -445,12 +465,72 @@ local function newCluster()
         -- Stop client resource cleanly on leaving session
         c.running = false
         for i = #c.onStop, 1, -1 do c.onStop[i]() end
-        local subCount = 0
-        for _ in pairs(c.subs) do subCount = subCount + 1 end
+        local subCount = countKeys(c.subs)
         assert(subCount == 0, "Client left orphan subscriptions after OnStop")
-        local cmdCount = 0
-        for _ in pairs(c.commands) do cmdCount = cmdCount + 1 end
+        local cmdCount = countKeys(c.commands)
         assert(cmdCount == 0, "Client left orphan commands after OnStop")
+        local taskCount = countKeys(c.tasks)
+        assert(taskCount == 0, "Client left orphan tasks after OnStop: " .. tostring(taskCount))
+    end
+
+    function cluster:stopClientOnly(playerId)
+        local c = self.clients[playerId]
+        assert(c and c.running)
+        c.running = false
+        for i = #c.onStop, 1, -1 do c.onStop[i]() end
+        assert(countKeys(c.subs) == 0, "Client left orphan subscriptions after OnStop")
+        assert(countKeys(c.commands) == 0, "Client left orphan commands after OnStop")
+        assert(countKeys(c.tasks) == 0, "Client left orphan tasks after OnStop")
+    end
+
+    function cluster:failPendingClientRequest(playerId, code, message)
+        local c = self.clients[playerId]
+        assert(c)
+        local remaining = {}
+        local fired = 0
+        for _, item in ipairs(self.pendingNetworkQueue) do
+            if item.client == c and not item.task.completed and not item.task.cancelled then
+                item.task.completed = true
+                c.tasks[item.task.handle] = nil
+                fired = fired + 1
+                item.task.done(fail(code, message))
+            else
+                table.insert(remaining, item)
+            end
+        end
+        self.pendingNetworkQueue = remaining
+        return fired
+    end
+
+    function cluster:simulateSessionDrop(playerId, reason)
+        local c = self.clients[playerId]
+        assert(c)
+        c.connected = false
+        for _, sub in pairs(c.nativeSubs) do
+            if sub.event == "network.disconnected" then
+                sub.fn({ reason = reason or "transport_drop" })
+            end
+        end
+        for _, fn in pairs(c.sessionSubs) do
+            fn({ id = "sess-voting-01", mode = "remote", active = false })
+        end
+    end
+
+    function cluster:simulateSessionRestore(playerId)
+        local c = self.clients[playerId]
+        assert(c and c.running)
+        c.connected = true
+        for _, fn in pairs(c.sessionSubs) do
+            fn({ id = "sess-voting-01", mode = "remote", active = true })
+        end
+        local pub = self.stateStore["global::voting.public"]
+        if pub then
+            for _, sub in pairs(c.stateSubs) do
+                if sub.addr.scope == "global" and sub.addr.key == "voting.public" then
+                    sub.fn("voting.public", deepCopy(pub.value))
+                end
+            end
+        end
     end
 
     function cluster:runCommand(playerId, action)
@@ -624,4 +704,190 @@ assert(net:runCommand(PLAYER_A, "results").message:find("Round 1 (open) | What s
 net:disconnectClient(PLAYER_A)
 net:stopServer()
 
-print("08P multiplayer voting behavioral suite passed (11-step scenario + all edge/lifecycle cases, 0 orphans)")
+-- =========================================================================
+-- REQUEST LIFECYCLE REGRESSION SUITE (16 EXPLICIT CASES)
+-- =========================================================================
+local lc = newCluster()
+lc:grantPlayer(OPERATOR, "voting.admin")
+lc:startServer()
+
+local lcA = lc:connectClient(PLAYER_A)
+local lcB = lc:connectClient(PLAYER_B)
+local lcC = lc:connectClient(PLAYER_C)
+local lcOp = lc:connectClient(OPERATOR)
+
+-- Case 1: Immediate (synchronous) successful completion.
+lc.deferDelivery = false
+lcA.logs = {}
+assert(lc:runCommand(PLAYER_A, "1").success)
+assert(hasLog(lcA.logs, "Vote accepted for option 1 (Round 1 total: 1 | 1:1, 2:0, 3:0)"))
+assert(countKeys(lcA.tasks) == 0, "Case 1 must leave 0 tasks")
+
+-- Case 2: Immediate (synchronous) server rejection (duplicate vote -> server conflict, totals unchanged).
+lcA.logs = {}
+assert(lc:runCommand(PLAYER_A, "2").success)
+assert(hasLog(lcA.logs, "Vote action rejected (conflict): You have already voted in round 1"))
+assert(lc:runCommand(PLAYER_A, "results").data.total == 1, "Rejected vote must not alter authoritative totals")
+assert(countKeys(lcA.tasks) == 0, "Case 2 must leave 0 tasks")
+
+-- Case 3: Immediate transport rejection (Network.Request returns failure before scheduling).
+lcB.logs = {}
+lcB.nextTransportReject = fail("rate_limited", "Too many requests")
+local rejRes = lc:runCommand(PLAYER_B, "2")
+assert(not rejRes.success and rejRes.code == "rate_limited")
+assert(hasLog(lcB.logs, "Could not send voting request: Too many requests"))
+assert(countKeys(lcB.tasks) == 0, "Case 3 must leave 0 tasks")
+-- Next request after immediate transport rejection must succeed cleanly.
+lcB.logs = {}
+assert(lc:runCommand(PLAYER_B, "2").success)
+assert(hasLog(lcB.logs, "Vote accepted for option 2 (Round 1 total: 2 | 1:1, 2:1, 3:0)"))
+
+-- Case 4: Multiple sequential requests from the same player (invalid option -> valid vote -> duplicate).
+lcC.logs = {}
+assert(lc:runCommand(PLAYER_C, "9").success)
+assert(hasLog(lcC.logs, "Vote action rejected (invalid_arguments): Invalid option 9"))
+assert(lc:runCommand(PLAYER_C, "results").data.total == 2)
+lcC.logs = {}
+assert(lc:runCommand(PLAYER_C, "3").success)
+assert(hasLog(lcC.logs, "Vote accepted for option 3 (Round 1 total: 3 | 1:1, 2:1, 3:1)"))
+lcC.logs = {}
+assert(lc:runCommand(PLAYER_C, "1").success)
+assert(hasLog(lcC.logs, "Vote action rejected (conflict): You have already voted in round 1"))
+assert(lc:runCommand(PLAYER_C, "results").data.total == 3)
+assert(countKeys(lcC.tasks) == 0, "Case 4 must leave 0 tasks")
+
+-- Reset to Round 2 for asynchronous lifecycle cases.
+assert(lc:runCommand(OPERATOR, "reset").success)
+assert(lc:runCommand(PLAYER_A, "results").data.round == 2 and lc:runCommand(PLAYER_A, "results").data.total == 0)
+
+-- Case 5 & 6: Pending asynchronous request + duplicate submission while pending.
+lc.deferDelivery = true
+lcA.logs = {}
+assert(lc:runCommand(PLAYER_A, "1").success)
+assert(countKeys(lcA.tasks) == 1, "Case 5 must track 1 pending task")
+local dupPending = lc:runCommand(PLAYER_A, "2")
+assert(not dupPending.success and dupPending.code == "conflict", "Case 6 must block duplicate in-flight submission")
+assert(countKeys(lcA.tasks) == 1, "Blocked duplicate must not spawn a second task")
+
+-- Case 7: Successful deferred completion.
+lc:flushNetwork()
+assert(hasLog(lcA.logs, "Vote accepted for option 1 (Round 2 total: 1 | 1:1, 2:0, 3:0)"))
+assert(countKeys(lcA.tasks) == 0, "Case 7 must clear task on completion")
+
+-- Case 8: Deferred rejection (duplicate vote delivered asynchronously; totals unchanged).
+lcA.logs = {}
+assert(lc:runCommand(PLAYER_A, "3").success)
+assert(countKeys(lcA.tasks) == 1)
+lc:flushNetwork()
+assert(hasLog(lcA.logs, "Vote action rejected (conflict): You have already voted in round 2"))
+assert(lc:runCommand(PLAYER_A, "results").data.total == 1)
+assert(countKeys(lcA.tasks) == 0, "Case 8 must clear task on deferred rejection")
+
+-- Case 9: Timeout followed by another valid request.
+lcB.logs = {}
+assert(lc:runCommand(PLAYER_B, "2").success)
+assert(countKeys(lcB.tasks) == 1)
+assert(lc:failPendingClientRequest(PLAYER_B, "timeout", "Request timed out") == 1)
+assert(hasLog(lcB.logs, "Voting request timed out; run /vote results to check current state"))
+assert(countKeys(lcB.tasks) == 0, "Case 9 timeout must release task")
+-- Subsequent valid vote after timeout must succeed.
+lcB.logs = {}
+assert(lc:runCommand(PLAYER_B, "2").success)
+lc:flushNetwork()
+assert(hasLog(lcB.logs, "Vote accepted for option 2 (Round 2 total: 2 | 1:1, 2:1, 3:0)"))
+assert(countKeys(lcB.tasks) == 0)
+
+-- Case 10: Cancellation followed by another valid request.
+lcC.logs = {}
+assert(lc:runCommand(PLAYER_C, "3").success)
+assert(countKeys(lcC.tasks) == 1)
+assert(lc:failPendingClientRequest(PLAYER_C, "cancelled", "Cancelled by runtime") == 1)
+assert(hasLog(lcC.logs, "Voting request was cancelled"))
+assert(countKeys(lcC.tasks) == 0, "Case 10 cancellation must release task")
+-- Subsequent valid request after cancellation must succeed.
+lcC.logs = {}
+assert(lc:runCommand(PLAYER_C, "3").success)
+lc:flushNetwork()
+assert(hasLog(lcC.logs, "Vote accepted for option 3 (Round 2 total: 3 | 1:1, 2:1, 3:1)"))
+assert(countKeys(lcC.tasks) == 0)
+
+-- Reset to Round 3 for disconnect, reconnect, shutdown, and stale-callback cases.
+lc.deferDelivery = false
+assert(lc:runCommand(OPERATOR, "reset").success)
+assert(lc:runCommand(PLAYER_A, "results").data.round == 3 and lc:runCommand(PLAYER_A, "results").data.total == 0)
+
+-- Case 11 & 12: Disconnect during pending request (via session drop cancelling task) + reconnect following cancellation.
+lc.deferDelivery = true
+lcB.logs = {}
+local cancelledBefore = lcB.cancelledTasks
+assert(lc:runCommand(PLAYER_B, "2").success)
+assert(countKeys(lcB.tasks) == 1)
+local staleDropCb = lcB.lastRequestCallback
+lc:simulateSessionDrop(PLAYER_B, "link_lost")
+assert(lcB.cancelledTasks == cancelledBefore + 1, "Case 11 disconnect must cancel pending task")
+assert(countKeys(lcB.tasks) == 0, "Case 11 must leave 0 tasks")
+assert(hasLog(lcB.logs, "Voting disconnected: link_lost"))
+-- Attempting to vote while disconnected fails cleanly with disconnected.
+local discAttempt = lc:runCommand(PLAYER_B, "2")
+assert(not discAttempt.success and discAttempt.code == "disconnected")
+-- Reconnect following cancellation -> subsequent valid vote succeeds!
+lc:simulateSessionRestore(PLAYER_B)
+lcB.logs = {}
+assert(lc:runCommand(PLAYER_B, "2").success)
+assert(countKeys(lcB.tasks) == 1)
+-- Case 15 (part A): Late callback from older cancelled request while newer request is pending must NOT clear or interfere!
+staleDropCb(ok({ round = 3, option = 1, count1 = 99, count2 = 0, count3 = 0, total = 99, status = "open" }))
+assert(not hasLog(lcB.logs, "Vote accepted for option 1"), "Stale callback must not log for superseded request")
+assert(countKeys(lcB.tasks) == 1, "Stale callback must not clear newer pending request")
+local stillInFlight = lc:runCommand(PLAYER_B, "3")
+assert(not stillInFlight.success and stillInFlight.code == "conflict", "Newer request must remain protected after stale callback")
+lc:flushNetwork()
+assert(hasLog(lcB.logs, "Vote accepted for option 2 (Round 3 total: 1 | 1:0, 2:1, 3:0)"))
+assert(countKeys(lcB.tasks) == 0)
+
+-- Case 15 (part B): Late callback from a timed-out older request after a newer request starts.
+lcA.logs = {}
+assert(lc:runCommand(PLAYER_A, "1").success)
+local staleTimeoutCb = lcA.lastRequestCallback
+assert(lc:failPendingClientRequest(PLAYER_A, "timeout", "Timed out") == 1)
+assert(countKeys(lcA.tasks) == 0)
+lcA.logs = {}
+assert(lc:runCommand(PLAYER_A, "1").success)
+assert(countKeys(lcA.tasks) == 1)
+-- Deliver stale failure callback from Request 1 while Request 2 is active.
+staleTimeoutCb(fail("conflict", "Stale old error"))
+assert(not hasLog(lcA.logs, "Stale old error"), "Stale older callback must be ignored")
+assert(countKeys(lcA.tasks) == 1, "Active request must remain tracked")
+assert(not lc:runCommand(PLAYER_A, "3").success, "Duplicate protection must remain active for Request 2")
+lc:flushNetwork()
+assert(hasLog(lcA.logs, "Vote accepted for option 1 (Round 3 total: 2 | 1:1, 2:1, 3:0)"))
+assert(countKeys(lcA.tasks) == 0)
+
+-- Case 13 & 14: Resource shutdown (OnStop) during pending request + late callback following shutdown.
+lcC.logs = {}
+local cancelledC = lcC.cancelledTasks
+assert(lc:runCommand(PLAYER_C, "3").success)
+assert(countKeys(lcC.tasks) == 1)
+local lateShutdownCb = lcC.lastRequestCallback
+lc:stopClientOnly(PLAYER_C)
+assert(lcC.cancelledTasks == cancelledC + 1, "Case 13 OnStop must cancel pending task")
+assert(countKeys(lcC.tasks) == 0, "Case 13 OnStop must leave 0 tasks")
+local logCountAfterStop = #lcC.logs
+lateShutdownCb(ok({ round = 3, option = 3, count1 = 1, count2 = 1, count3 = 1, total = 3, status = "open" }))
+lateShutdownCb(fail("timeout", "Late timeout after stop"))
+assert(#lcC.logs == logCountAfterStop, "Case 14 late callback after shutdown must not log or mutate stopped resource")
+assert(countKeys(lcC.tasks) == 0)
+
+-- Case 16: Zero orphaned tasks, subscriptions, commands, or routes after full cleanup.
+lc.deferDelivery = false
+lc:disconnectClient(PLAYER_A)
+lc:disconnectClient(PLAYER_B)
+lc:disconnectClient(OPERATOR)
+lc:stopServer()
+for _, client in pairs(lc.clients) do
+    assert(countKeys(client.tasks) == 0, "Orphan task remained on client " .. client.playerId)
+    assert(countKeys(client.subs) == 0, "Orphan subscription remained on client " .. client.playerId)
+    assert(countKeys(client.commands) == 0, "Orphan command remained on client " .. client.playerId)
+end
+
+print("08P multiplayer voting behavioral suite passed (11-step scenario + 16 request lifecycle regressions + all edge cases, 0 orphans)")

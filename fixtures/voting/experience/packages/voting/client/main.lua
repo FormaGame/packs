@@ -28,6 +28,8 @@ end
 local running = true
 local cachedState = nil
 local cachedRevision = 0
+local nextRequestId = 0
+local activeRequestId = nil
 local inFlightTask = nil
 local subscriptions = {}
 local commandRegistered = false
@@ -43,9 +45,10 @@ local function readPublicState()
 end
 
 local function clearPendingTask()
-    if inFlightTask ~= nil then
-        local handle = inFlightTask
-        inFlightTask = nil
+    local handle = inFlightTask
+    activeRequestId = nil
+    inFlightTask = nil
+    if handle ~= nil then
         Forma.Tasks.Cancel(handle)
     end
 end
@@ -69,26 +72,51 @@ local function isMultiplayerConnected()
 end
 
 local function submitRequest(topic, payload, onSuccessMessage)
+    if not running then
+        return fail("resource_stopping", "Voting client is stopping")
+    end
+
     local connected, reason = isMultiplayerConnected()
     if not connected then
         return fail("disconnected", reason)
     end
 
-    if inFlightTask ~= nil then
+    if activeRequestId ~= nil or inFlightTask ~= nil then
         return fail("conflict", "A voting request is already in progress; please wait")
     end
 
+    nextRequestId = nextRequestId + 1
+    local requestId = nextRequestId
+    local settled = false
+    activeRequestId = requestId
+
     local req = Forma.Network.Request(topic, payload, function(result)
+        -- Guard against duplicate/late callbacks, callbacks from cancelled or
+        -- superseded requests, and callbacks arriving after OnStop.
+        if settled or activeRequestId ~= requestId then
+            return
+        end
+        settled = true
+        activeRequestId = nil
         inFlightTask = nil
+
         if not running then
             return
         end
+
+        if type(result) ~= "table" then
+            Forma.Log.Warn("Voting request failed with invalid response")
+            return
+        end
+
         if result.success then
             Forma.Log.Info(onSuccessMessage(result))
         elseif result.code == "timeout" then
             Forma.Log.Warn("Voting request timed out; run /vote results to check current state")
         elseif result.code == "disconnected" then
             Forma.Log.Warn("Disconnected before voting response arrived")
+        elseif result.code == "cancelled" or result.code == "canceled" then
+            Forma.Log.Warn("Voting request was cancelled")
         elseif result.code == "permission_denied" then
             Forma.Log.Warn("Vote action denied: " .. tostring(result.message ~= "" and result.message or result.code))
         else
@@ -96,11 +124,31 @@ local function submitRequest(topic, payload, onSuccessMessage)
         end
     end)
 
-    if not req.success then
-        return fail(req.code, "Could not send voting request: " .. tostring(req.message ~= "" and req.message or req.code))
+    if not req or not req.success then
+        if activeRequestId == requestId then
+            activeRequestId = nil
+            inFlightTask = nil
+        end
+        settled = true
+        local code = (req and req.code) or "unavailable"
+        local msg = (req and req.message and req.message ~= "" and req.message) or code
+        return fail(code, "Could not send voting request: " .. tostring(msg))
     end
 
-    inFlightTask = req.data
+    -- Only retain the task handle when this exact request is still pending.
+    -- Synchronous completions clear activeRequestId and set settled before
+    -- Network.Request returns, so completed handles are never restored.
+    if not settled and activeRequestId == requestId then
+        if not running then
+            activeRequestId = nil
+            if req.data ~= nil then
+                Forma.Tasks.Cancel(req.data)
+            end
+        else
+            inFlightTask = req.data
+        end
+    end
+
     return ok("Voting request sent (" .. topic .. ")")
 end
 
@@ -132,6 +180,10 @@ local function handleVoteCommand(ctx)
     end
 
     if action == "reset" then
+        local connected, reason = isMultiplayerConnected()
+        if not connected then
+            return fail("disconnected", reason)
+        end
         local state = readPublicState()
         if not state or not VotingConfig.isValidRound(state.round) then
             return fail("unavailable", "Cannot reset before voting state is synchronized")
@@ -146,6 +198,10 @@ local function handleVoteCommand(ctx)
     end
 
     if action == "close" then
+        local connected, reason = isMultiplayerConnected()
+        if not connected then
+            return fail("disconnected", reason)
+        end
         local state = readPublicState()
         if not state or not VotingConfig.isValidRound(state.round) then
             return fail("unavailable", "Cannot close before voting state is synchronized")
@@ -166,6 +222,10 @@ local function handleVoteCommand(ctx)
 
     local parsed = tonumber(action)
     if parsed ~= nil and math.type(parsed) == "integer" and tostring(parsed) == action then
+        local connected, reason = isMultiplayerConnected()
+        if not connected then
+            return fail("disconnected", reason)
+        end
         local state = readPublicState()
         if not state or not VotingConfig.isValidRound(state.round) then
             return fail("unavailable", "Cannot vote before voting state is synchronized")

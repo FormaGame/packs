@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -70,11 +71,76 @@ class VotingFixtureTests(unittest.TestCase):
         self.assertEqual([s["step"] for s in doc["multiplayerScenario"]], list(range(1, 12)))
 
     def test_powershell_setup_script_pure_ascii_lf(self):
-        b = (ROOT / "scripts" / "voting-server-setup.ps1").read_bytes()
-        self.assertNotIn(b"\r\n", b)
-        self.assertFalse(b.startswith(b"\xef\xbb\xbf"))
-        text = b.decode("ascii")
-        self.assertIn('GetFileName($norm) -cne "voting"', text)
+        for rel in ("scripts/voting-server-setup.ps1", "scripts/ci_windows_standard_user.ps1"):
+            b = (ROOT / rel).read_bytes()
+            self.assertNotIn(b"\r\n", b, f"Expected LF line endings in {rel}")
+            self.assertFalse(b.startswith(b"\xef\xbb\xbf"), f"Unexpected UTF-8 BOM in {rel}")
+            b.decode("ascii")
+        setup_text = (ROOT / "scripts" / "voting-server-setup.ps1").read_text(encoding="utf-8")
+        self.assertIn('GetFileName($norm) -cne "voting"', setup_text)
+        self.assertIn("Invoke-ServerValidate", setup_text)
+        self.assertIn("*${sid}:(OI)(CI)F", setup_text)
+        ci_std = (ROOT / "scripts" / "ci_windows_standard_user.ps1").read_text(encoding="utf-8")
+        self.assertIn("WindowsBuiltInRole]::Administrator", ci_std)
+        self.assertIn("voting_fixture.py verify-all", ci_std)
+        self.assertIn("unittest discover", ci_std)
+        wf = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+        self.assertIn("New-LocalUser", wf)
+        self.assertIn("S-1-5-32-545", wf)
+        self.assertIn("ci_windows_standard_user.ps1", wf)
+
+    def test_server_validate_rejection_helper_blocks_unrelated_errors(self):
+        # Genuine digest mismatch passes.
+        vf.assert_server_validate_rejection(
+            json.dumps({
+                "ok": False,
+                "code": "invalid_profile",
+                "error": "invalid_profile: operator/network.json size or digest conflict",
+            }),
+            expected_code="invalid_profile",
+            required_substrings=("operator/network.json", "digest"),
+        )
+        # Elevation error MUST NOT satisfy a negative profile test.
+        with self.assertRaises(RuntimeError):
+            vf.assert_server_validate_rejection(
+                json.dumps({
+                    "ok": False,
+                    "code": "server_error",
+                    "error": "run forma dev without elevation",
+                }),
+                expected_code="invalid_profile",
+                required_substrings=("operator/network.json", "digest"),
+            )
+        # ACL error MUST NOT satisfy a negative profile test even if code is invalid_profile.
+        with self.assertRaises(RuntimeError):
+            vf.assert_server_validate_rejection(
+                json.dumps({
+                    "ok": False,
+                    "code": "invalid_profile",
+                    "error": "invalid_profile: restrict profile folder to its operator",
+                }),
+                expected_code="invalid_profile",
+                required_substrings=("operator/network.json", "digest"),
+            )
+
+    def test_enforce_private_permissions_windows_uses_owner_sid_icacls(self):
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            if cmd[0] == "whoami":
+                return subprocess.CompletedProcess(cmd, 0, stdout='"HOST\\formauser","S-1-5-21-1-2-3-1001"\n', stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="processed 1 files\n", stderr="")
+
+        fake_dir = Path("/tmp/fake-voting")
+        with mock.patch.object(vf.os, "name", "nt"), mock.patch.object(vf.subprocess, "run", side_effect=fake_run):
+            vf.enforce_private_permissions(fake_dir)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][:2], ["whoami", "/user"])
+        self.assertEqual(
+            calls[1],
+            ["icacls", str(fake_dir), "/inheritance:r", "/grant:r", "*S-1-5-21-1-2-3-1001:(OI)(CI)F", "/T", "/Q"],
+        )
 
     def test_cli_verify_all_and_deterministic_package(self):
         cli_env = os.environ.get("FORMA_CLI")
@@ -89,6 +155,8 @@ class VotingFixtureTests(unittest.TestCase):
         self.assertTrue(res["serverValidatePassed"])
         self.assertTrue(res["luaTestSyntaxChecked"])
         self.assertTrue(res["splitArchives"]["serverMarkerExcludedFromClient"])
+        self.assertTrue(res["negativeChecksPassed"]["tamperedOperatorNetworkRejected"])
+        self.assertTrue(res["negativeChecksPassed"]["invalidNetworkRouteRejected"])
         self.assertTrue(all(res["negativeChecksPassed"].values()))
 
         with tempfile.TemporaryDirectory() as tmp:

@@ -20,7 +20,7 @@ maintenance = false
 
 [resources]
 start = ["demo.voting"]
-lockSha256 = "78c391b697deac3151573fc937b73ffc2d58c2017baac8309efbe4ede1f938d5"
+lockSha256 = "a25e175bff518730213dd1d449f9646160a272e5367014e33fb452c0becc3579"
 
 [operator]
 network = "bf7dc0a25343cc7e896f9ae128ec1750394a78068b4e5d3f2caf7b97cda32964"

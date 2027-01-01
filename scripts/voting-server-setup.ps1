@@ -92,11 +92,24 @@ function Get-Sha256([string]$PathValue) {
 }
 
 function Set-PrivateAcl([string]$DirPath) {
-    $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-    & icacls $DirPath /inheritance:r /grant:r "${user}:(OI)(CI)F" /T /Q | Out-Null
+    $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    & icacls $DirPath /inheritance:r /grant:r "*${sid}:(OI)(CI)F" /T /Q | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to apply owner-only ACLs to '$DirPath' (icacls exit $LASTEXITCODE)"
     }
+}
+
+function Invoke-ServerValidate([string]$DirPath) {
+    Push-Location -LiteralPath $DirPath
+    try {
+        $raw = & $Cli --offline server validate --json
+        $code = $LASTEXITCODE
+        $parsed = $null
+        try { $parsed = ($raw -join "`n") | ConvertFrom-Json } catch { $parsed = $null }
+        if ($code -ne 0 -or $null -eq $parsed -or -not $parsed.ok -or -not $parsed.valid) {
+            throw "forma server validate failed (exit $code): $($raw -join ' ')"
+        }
+    } finally { Pop-Location }
 }
 
 function Seal-ServerToml([string]$DirPath) {
@@ -162,11 +175,7 @@ switch ($Action) {
         if (Test-Path -LiteralPath $dotForma) { Remove-Item -LiteralPath $dotForma -Recurse -Force }
         Seal-ServerToml $FullProfile
         Set-PrivateAcl $FullProfile
-        Push-Location -LiteralPath $FullProfile
-        try {
-            & $Cli --offline server validate --json
-            if ($LASTEXITCODE -ne 0) { throw "forma server validate failed" }
-        } finally { Pop-Location }
+        Invoke-ServerValidate $FullProfile
         Write-Host "Private voting server profile ready at $FullProfile" -ForegroundColor Green
     }
 
@@ -179,11 +188,7 @@ switch ($Action) {
         Write-Utf8Lf $accPath $json
         Seal-ServerToml $FullProfile
         Set-PrivateAcl $FullProfile
-        Push-Location -LiteralPath $FullProfile
-        try {
-            & $Cli --offline server validate --json
-            if ($LASTEXITCODE -ne 0) { throw "forma server validate failed after grant-admin" }
-        } finally { Pop-Location }
+        Invoke-ServerValidate $FullProfile
         Write-Host "Granted voting.admin to $AdminPlayerId and re-sealed server.toml." -ForegroundColor Green
     }
 

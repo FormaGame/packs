@@ -2,6 +2,7 @@
 """Offline verification, split-archive auditing, profile sealing, and bundling for fixtures/voting."""
 
 import argparse
+import csv
 import hashlib
 import json
 import os
@@ -87,6 +88,8 @@ def find_voting_source() -> Path:
         candidate = parent / "fixtures" / "voting"
         if (candidate / "server.toml").is_file():
             return candidate
+        if (parent / "voting" / "server.toml").is_file():
+            return parent / "voting"
         if (parent / "profile" / "server.toml").is_file():
             return parent / "profile"
     raise SystemExit("Could not locate fixtures/voting directory.")
@@ -137,8 +140,21 @@ def run_cli(cli: str, cwd: Path, *args: str, env_override: dict = None, expect_o
     return proc
 
 
+def current_windows_sid() -> str:
+    proc = subprocess.run(
+        ["whoami", "/user", "/fo", "csv", "/nh"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    rows = [row for row in csv.reader(proc.stdout.splitlines()) if len(row) >= 2]
+    if not rows or not rows[0][1].strip().startswith("S-1-"):
+        raise RuntimeError(f"Could not resolve current Windows user SID from whoami: {proc.stdout!r}")
+    return rows[0][1].strip()
+
+
 def enforce_private_permissions(profile_dir: Path) -> None:
-    """Apply owner-only permissions on POSIX so `forma server validate` accepts the profile."""
+    """Apply owner-only permissions on POSIX and Windows so `forma server validate` accepts the profile."""
     if os.name == "posix":
         os.chmod(profile_dir, 0o700)
         for p in sorted(profile_dir.rglob("*")):
@@ -146,6 +162,47 @@ def enforce_private_permissions(profile_dir: Path) -> None:
                 os.chmod(p, 0o700)
             elif p.is_file():
                 os.chmod(p, 0o600)
+    elif os.name == "nt":
+        sid = current_windows_sid()
+        proc = subprocess.run(
+            ["icacls", str(profile_dir), "/inheritance:r", "/grant:r", f"*{sid}:(OI)(CI)F", "/T", "/Q"],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"Failed to apply owner-only ACLs to {profile_dir} (icacls exit {proc.returncode}):\n"
+                f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+            )
+
+
+def assert_server_validate_rejection(
+    raw_stdout: str,
+    *,
+    expected_code: str,
+    required_substrings: tuple,
+    forbidden_substrings: tuple = ("without elevation", "restrict profile folder", "operator acl", "operator sid"),
+    label: str = "server validate negative check",
+) -> dict:
+    """Verify a negative `forma server validate --json` failed for the intended validation reason."""
+    try:
+        payload = json.loads(raw_stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"{label}: expected JSON response, got: {raw_stdout!r}") from exc
+    if payload.get("ok") is not False:
+        raise RuntimeError(f"{label}: expected ok=false, got: {payload}")
+    actual_code = payload.get("code")
+    if actual_code != expected_code:
+        raise RuntimeError(f"{label}: expected code={expected_code!r}, got {actual_code!r} ({payload})")
+    error_text = str(payload.get("error", ""))
+    lower_err = error_text.lower()
+    for bad in forbidden_substrings:
+        if bad.lower() in lower_err:
+            raise RuntimeError(f"{label}: rejected for unrelated environment/security error ({bad!r}): {payload}")
+    for req in required_substrings:
+        if req.lower() not in lower_err:
+            raise RuntimeError(f"{label}: error missing expected reason {req!r}: {payload}")
+    return payload
 
 
 def validate_network_json(doc: dict) -> None:
@@ -674,20 +731,46 @@ def cmd_verify_all(args: argparse.Namespace) -> None:
         run_cli(cli_path, reloc_exp, "install", "--frozen", env_override=env)
         assert (reloc_exp / "forma.lock").read_bytes() == lock_bytes
 
-        # 4. Negative checks: tampered operator/network.json, tampered installed script, missing dependency
-        bad_net_prof = tmp_root / "bad-net"
+        # 4. Negative checks: tampered operator/network.json digest, invalid sealed network route,
+        #    tampered installed script checksum, and missing dependency.
+        #    Each negative profile uses the valid leaf directory name `voting` and owner-only ACLs so
+        #    rejection is proven to come from the exact intended validation rule rather than an
+        #    unrelated elevation, ACL, or directory-name error.
+        bad_net_prof = tmp_root / "neg-tampered-net" / "voting"
         shutil.copytree(prof_dir, bad_net_prof)
         write_lf(bad_net_prof / "operator" / "network.json", '{"schema":1,"routes":{}}\n')
         enforce_private_permissions(bad_net_prof)
         bad_net_res = run_cli(cli_path, bad_net_prof, "server", "validate", "--json", env_override=env, expect_ok=False)
-        assert json.loads(bad_net_res.stdout).get("ok") is False
+        assert_server_validate_rejection(
+            bad_net_res.stdout,
+            expected_code="invalid_profile",
+            required_substrings=("operator/network.json", "digest"),
+            label="tampered operator/network.json digest check",
+        )
+
+        bad_route_prof = tmp_root / "neg-invalid-route" / "voting"
+        shutil.copytree(prof_dir, bad_route_prof)
+        bad_route_doc = json.loads((bad_route_prof / "operator" / "network.json").read_text(encoding="utf-8"))
+        bad_route_doc["routes"]["demo.voting"]["toServer"]["vote.cast"]["fields"]["sender"] = "string"
+        write_lf(bad_route_prof / "operator" / "network.json", json.dumps(bad_route_doc, indent=2) + "\n")
+        seal_server_toml(bad_route_prof)
+        enforce_private_permissions(bad_route_prof)
+        bad_route_res = run_cli(cli_path, bad_route_prof, "server", "validate", "--json", env_override=env, expect_ok=False)
+        assert_server_validate_rejection(
+            bad_route_res.stdout,
+            expected_code="invalid_profile",
+            required_substrings=("operator/network.json", "vote.cast"),
+            forbidden_substrings=("without elevation", "restrict profile folder", "operator acl", "operator sid", "digest"),
+            label="invalid sealed operator/network.json route check",
+        )
 
         tamper_exp = tmp_root / "tamper-exp"
         shutil.copytree(exp_dir, tamper_exp)
         write_lf(tamper_exp / "resources" / "demo.voting" / "server" / "main.lua", "-- tampered\n")
         run_cli(cli_path, tamper_exp, "install", "--frozen", env_override=env, expect_ok=False)
         tamper_chk = json.loads(run_cli(cli_path, tamper_exp, "check", "--json", env_override=env, expect_ok=False).stdout)
-        assert tamper_chk.get("ok") is False
+        if tamper_chk.get("ok") is not False:
+            raise RuntimeError(f"Expected tampered resource check to fail: {tamper_chk}")
 
         missing_dep_exp = tmp_root / "missing-dep"
         shutil.copytree(src / "experience", missing_dep_exp)
@@ -696,7 +779,10 @@ def cmd_verify_all(args: argparse.Namespace) -> None:
             bad_pkg_toml,
             bad_pkg_toml.read_text(encoding="utf-8") + '"demo.missing" = "^1.0.0"\n',
         )
-        run_cli(cli_path, missing_dep_exp, "install", env_override=env, expect_ok=False)
+        missing_dep_res = run_cli(cli_path, missing_dep_exp, "install", env_override=env, expect_ok=False)
+        combined_dep_err = (missing_dep_res.stdout + "\n" + missing_dep_res.stderr).lower()
+        if "demo.missing" not in combined_dep_err:
+            raise RuntimeError(f"Expected missing dependency error to reference demo.missing: {combined_dep_err}")
 
         # 5. Syntax-check tests/voting_behavior.lua via CLI built-in Lua 5.4 parser
         lua_test = find_repo_root() / "tests" / "voting_behavior.lua"
@@ -727,6 +813,7 @@ def cmd_verify_all(args: argparse.Namespace) -> None:
         "serverValidatePassed": True,
         "negativeChecksPassed": {
             "tamperedOperatorNetworkRejected": True,
+            "invalidNetworkRouteRejected": True,
             "tamperedResourceChecksumRejected": True,
             "missingDependencyRejected": True,
         },
