@@ -104,6 +104,30 @@ function Get-Sha256([string]$PathValue) {
     return (Get-FileHash -Algorithm SHA256 -LiteralPath $PathValue).Hash.ToLowerInvariant()
 }
 
+function Set-DirectoryPrivateAcl([System.IO.DirectoryInfo]$Directory, [System.Security.AccessControl.DirectorySecurity]$Acl) {
+    $aclExtType = ("System.IO.FileSystemAclExtensions" -as [type])
+    if ($null -ne $aclExtType) {
+        [System.IO.FileSystemAclExtensions]::SetAccessControl(
+            [System.IO.DirectoryInfo]$Directory,
+            [System.Security.AccessControl.DirectorySecurity]$Acl
+        )
+    } else {
+        $Directory.SetAccessControl($Acl)
+    }
+}
+
+function Set-FilePrivateAcl([System.IO.FileInfo]$File, [System.Security.AccessControl.FileSecurity]$Acl) {
+    $aclExtType = ("System.IO.FileSystemAclExtensions" -as [type])
+    if ($null -ne $aclExtType) {
+        [System.IO.FileSystemAclExtensions]::SetAccessControl(
+            [System.IO.FileInfo]$File,
+            [System.Security.AccessControl.FileSecurity]$Acl
+        )
+    } else {
+        $File.SetAccessControl($Acl)
+    }
+}
+
 function Set-PrivateAcl([string]$DirPath) {
     $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
     $sid = $identity.User
@@ -123,14 +147,17 @@ function Set-PrivateAcl([string]$DirPath) {
         [System.Security.AccessControl.AccessControlType]::Allow
     )
 
-    # Apply protected operator-only ACLs top-down to directories first,
-    # then explicit non-inheriting FullControl ACLs to regular files.
+    # Apply protected operator-only DACLs top-down to directories first,
+    # then explicit non-inheriting FullControl DACLs to regular files.
+    # Uses typed .NET FileSystemAclExtensions (PowerShell 7+) or .NET Framework
+    # instance SetAccessControl (Windows PowerShell 5.1) so only modified DACL
+    # sections are persisted without requesting SeSecurityPrivilege.
     $dirs = @((Get-Item -LiteralPath $DirPath -Force)) + @(Get-ChildItem -LiteralPath $DirPath -Directory -Recurse -Force | Sort-Object { $_.FullName.Length })
     foreach ($d in $dirs) {
         $acl = New-Object System.Security.AccessControl.DirectorySecurity
         $acl.SetAccessRuleProtection($true, $false)
         $acl.AddAccessRule($dirRule)
-        Set-Acl -LiteralPath $d.FullName -AclObject $acl
+        Set-DirectoryPrivateAcl -Directory ([System.IO.DirectoryInfo]$d) -Acl $acl
     }
 
     $files = @(Get-ChildItem -LiteralPath $DirPath -File -Recurse -Force)
@@ -141,7 +168,7 @@ function Set-PrivateAcl([string]$DirPath) {
         $acl = New-Object System.Security.AccessControl.FileSecurity
         $acl.SetAccessRuleProtection($true, $false)
         $acl.AddAccessRule($fileRule)
-        Set-Acl -LiteralPath $f.FullName -AclObject $acl
+        Set-FilePrivateAcl -File ([System.IO.FileInfo]$f) -Acl $acl
     }
 }
 

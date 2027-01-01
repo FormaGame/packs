@@ -301,3 +301,46 @@ Applying `/inheritance:r /grant:r "*SID:(OI)(CI)F" /T` recursively stripped inhe
 | `.github/workflows/check.yml` YAML & 5 `.ps1` pure-ASCII LF checks | `PASS` (local macOS) | Valid YAML; pure ASCII LF across all PowerShell scripts |
 | Real Windows `verify-windows` execution (Win32 `SetNamedSecurityInfoW`, `System.Security.AccessControl`, `ci_windows_standard_user.ps1`, `shop-test.ps1`, artifact upload) | `PENDING` (Windows GitHub Actions) | Cannot run Win32 NTFS ACL APIs on macOS; ready to execute on commit/push |
 | Real Windows Unreal Engine dedicated server + 2-client verification | `PENDING` (Windows Unreal) | Run with downloaded `forma-voting-test-1.0.0` artifact after CI succeeds |
+
+---
+
+## 08P Windows ACL Hotfix — PowerShell `Set-Acl` `SeSecurityPrivilege` Removal
+
+- **Original failing commit:** `306217cc4e29cf052f9540ddb216d9efd6144a8d`
+- **Original failing workflow:** `https://github.com/FormaGame/packs/actions/runs/53119515700` (Linux job passed; Windows Python `verify-all` + all 20 Python unit tests passed; Windows job `164491406704` failed inside `scripts/voting-server-setup.ps1` at line 133)
+- **Exact error:** `Set-Acl: The process does not possess the 'SeSecurityPrivilege' privilege which is required for this operation.`
+- **Pinned baseline (unchanged):** SDK `bb54f37f85ad1ab985b7a8fd54aa7c9be1928ed6`, canonical fingerprint `988ffbcdd1e26da08e65daed478978c9e800847100c18da7ac03aed13e4504ac`, CLI `9a7d51006c9116cee258798aea216a5222f86106`
+
+### Root Cause
+
+In `scripts/voting-server-setup.ps1` (`Set-PrivateAcl`), persisting fresh `DirectorySecurity` and `FileSecurity` objects via PowerShell's `Set-Acl` cmdlet under PowerShell 7 as a non-elevated Windows standard user triggered a security-descriptor operation requiring `SeSecurityPrivilege` (SACL / audit access), which standard users intentionally do not possess.
+
+### Files Changed & Exact Correction
+
+- `scripts/voting-server-setup.ps1`:
+  - Added typed helpers `Set-DirectoryPrivateAcl` and `Set-FilePrivateAcl` using explicit runtime capability detection (`("System.IO.FileSystemAclExtensions" -as [type])`):
+    - PowerShell 7+: `[System.IO.FileSystemAclExtensions]::SetAccessControl([System.IO.DirectoryInfo]$Directory, [System.Security.AccessControl.DirectorySecurity]$Acl)` and `[System.IO.FileSystemAclExtensions]::SetAccessControl([System.IO.FileInfo]$File, [System.Security.AccessControl.FileSecurity]$Acl)`.
+    - Windows PowerShell 5.1 fallback: `$Directory.SetAccessControl($Acl)` and `$File.SetAccessControl($Acl)`.
+  - Replaced both `Set-Acl` calls in `Set-PrivateAcl` with `Set-DirectoryPrivateAcl` and `Set-FilePrivateAcl` so only modified DACL sections (`DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION`) are persisted without touching Owner, Group, or SACL (`SeSecurityPrivilege` is never requested).
+- `scripts/ci_windows_standard_user.ps1`:
+  - Added an explicit readability assertion for `operator\network.json` alongside `server.toml` and `operator\config\demo.voting\server.json` in the non-elevated standard-user lifecycle regression suite.
+- `tests/test_voting_fixture.py`:
+  - Added assertions verifying `scripts/voting-server-setup.ps1` uses `[System.IO.FileSystemAclExtensions]::SetAccessControl(`, retains `$Directory.SetAccessControl($Acl)` and `$File.SetAccessControl($Acl)` for PowerShell 5.1 compatibility, and does **not** invoke `Set-Acl` or `icacls`.
+
+### Security Properties Preserved
+
+- Resulting directory DACLs remain `D:P(A;OICI;FA;;;{operator_sid})` (protected inheritance, operator-only `FullControl`, `ContainerInherit | ObjectInherit`).
+- Resulting regular file DACLs remain `D:P(A;;FA;;;{operator_sid})` (protected inheritance, operator-only `FullControl`, `InheritanceFlags::None`).
+- Existing ownership, group, and SACL/audit descriptors are left untouched; no elevation, `SeSecurityPrivilege`, `SeTakeOwnershipPrivilege`, `Everyone`, or `Users` grants were introduced.
+- Top-down directory application, explicit file application, atomic `Write-Utf8Lf`, `Assert-PrivateProfileAcl` diagnostics, `forma --offline server validate --json`, and owned cleanup safeguards remain intact.
+
+### Updated Voting Bundle Checksums
+
+- `dist/forma-voting-test-1.0.0.zip` SHA-256: `3a2c3fe7717e7bcaf82a2eabaf4e1c628daee10fdfc551763d78b3327948c6a5`
+- `dist/forma-voting-test-1.0.0/checksums.sha256` SHA-256: `54b0dd016f2bcbde42fcda218110ab29885af30ad89fa10521c01fe0cdaaf5b6`
+
+### Local Test Results vs Outstanding Windows Verification
+
+- `PASS` (local macOS): `luac -p`, `lua tests/shop_behavior.lua`, `lua tests/voting_behavior.lua` (`Lua 5.4.9`), `FORMA_CLI=$CLI python3 -m unittest discover -s tests -v` (`20/20` passed), `scripts/check.py`, `scripts/fixtures.py --check`, `scripts/shop_scenarios.py verify-all`, `scripts/voting_fixture.py verify-all`, deterministic voting bundle double-build & `checksums.sha256`, and pure-ASCII LF check across all 5 `.ps1` scripts.
+- `PENDING` (Windows GitHub Actions): Native non-elevated PowerShell 7 execution of `scripts/voting-server-setup.ps1` and the 16-item `scripts/ci_windows_standard_user.ps1` regression suite on `windows-2025`, plus Windows bundle assembly and artifact upload.
+- `PENDING` (Windows Unreal): Real packaged dedicated server + two-client execution.

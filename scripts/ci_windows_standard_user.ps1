@@ -86,6 +86,11 @@ try {
     if ($nestedObj.version -ne 1) {
         throw "Could not read expected nested operator/config/demo.voting/server.json after setup"
     }
+    $netCfgPath = Join-Path $votingSmokeProfile "operator\network.json"
+    $netObj = (Get-Content -LiteralPath $netCfgPath -Raw) | ConvertFrom-Json
+    if ($netObj.schema -ne 1) {
+        throw "Could not read expected operator/network.json after setup"
+    }
 
     # 3. Reapplying private permissions + atomic server.toml replacement + sealing
     $tmpReplace = Join-Path $votingSmokeProfile (".atomic-" + [guid]::NewGuid().ToString("N"))
