@@ -110,6 +110,10 @@ local function newCluster()
         },
         pendingNetworkQueue = {},
         deferDelivery = false,
+        batchSetCalls = 0,
+        compareAndSetCalls = 0,
+        nextBatchSetError = nil,
+        beforeBatchSetHook = nil,
     }
 
     local function newHandle(prefix)
@@ -197,6 +201,7 @@ local function newCluster()
                     return ok({ value = deepCopy(rec.value), revision = rec.revision })
                 end,
                 CompareAndSet = function(addr, expectedRev, value)
+                    self.compareAndSetCalls = self.compareAndSetCalls + 1
                     local k = addrKey(addr)
                     local rec = self.stateStore[k]
                     local curRev = rec and rec.revision or 0
@@ -207,6 +212,70 @@ local function newCluster()
                         self:replicatePublicState(addr.key, value)
                     end
                     return ok({ revision = self.revision })
+                end,
+                BatchSet = function(entries)
+                    self.batchSetCalls = self.batchSetCalls + 1
+                    if self.beforeBatchSetHook ~= nil then
+                        local hook = self.beforeBatchSetHook
+                        self.beforeBatchSetHook = nil
+                        hook(self, entries)
+                    end
+                    if self.nextBatchSetError ~= nil then
+                        local err = self.nextBatchSetError
+                        self.nextBatchSetError = nil
+                        return deepCopy(err)
+                    end
+                    if type(entries) ~= "table" or #entries < 1 or #entries > 64 then
+                        return fail("invalid_arguments", "BatchSet requires 1..64 entries")
+                    end
+                    -- Phase 1: Validate every entry, address uniqueness, and pre-commit live revision
+                    -- before mutating ANY key (strict atomic all-or-nothing semantics).
+                    local seen = {}
+                    for i = 1, #entries do
+                        local entry = entries[i]
+                        if type(entry) ~= "table"
+                            or type(entry.address) ~= "table"
+                            or type(entry.address.scope) ~= "string"
+                            or type(entry.address.key) ~= "string"
+                            or type(entry.revision) ~= "number"
+                            or math.type(entry.revision) ~= "integer"
+                            or entry.revision < 0
+                            or entry.value == nil
+                        then
+                            return fail("invalid_arguments", "Malformed BatchSet entry at index " .. tostring(i))
+                        end
+                        local k = addrKey(entry.address)
+                        if seen[k] then
+                            return fail("invalid_arguments", "Duplicate address in BatchSet: " .. k)
+                        end
+                        seen[k] = true
+                        local rec = self.stateStore[k]
+                        local curRev = rec and rec.revision or 0
+                        if curRev ~= entry.revision then
+                            return fail("conflict", "Revision mismatch for " .. k)
+                        end
+                    end
+                    -- Phase 2: Commit all entries with strictly increasing revisions in input order,
+                    -- then replicate global entries in one atomic publication.
+                    local replications = {}
+                    for i = 1, #entries do
+                        local entry = entries[i]
+                        local k = addrKey(entry.address)
+                        self.revision = self.revision + 1
+                        self.stateStore[k] = {
+                            scope = entry.address.scope,
+                            key = entry.address.key,
+                            value = deepCopy(entry.value),
+                            revision = self.revision,
+                        }
+                        if entry.address.scope == "global" then
+                            replications[#replications + 1] = { key = entry.address.key, value = entry.value }
+                        end
+                    end
+                    for _, rep in ipairs(replications) do
+                        self:replicatePublicState(rep.key, rep.value)
+                    end
+                    return ok(self.revision)
                 end,
             },
             Network = {
@@ -890,4 +959,137 @@ for _, client in pairs(lc.clients) do
     assert(countKeys(client.commands) == 0, "Orphan command remained on client " .. client.playerId)
 end
 
-print("08P multiplayer voting behavioral suite passed (11-step scenario + 16 request lifecycle regressions + all edge cases, 0 orphans)")
+-- =========================================================================
+-- ATOMIC STATE.BATCHSET TRANSACTION REGRESSION SUITE
+-- =========================================================================
+local at = newCluster()
+at:grantPlayer(OPERATOR, "voting.admin")
+at:startServer()
+
+-- Startup must initialize both voting.private and voting.public atomically via BatchSet.
+assert(at.batchSetCalls == 1, "initializeState must use 1 atomic BatchSet")
+local atA = at:connectClient(PLAYER_A)
+local atB = at:connectClient(PLAYER_B)
+local atOp = at:connectClient(OPERATOR)
+
+local function bumpKeyRevision(cluster, storeKey)
+    cluster.revision = cluster.revision + 1
+    cluster.stateStore[storeKey].revision = cluster.revision
+    return cluster.revision
+end
+
+-- 1. Valid atomic vote: increments batchSetCalls by 1 (not CompareAndSet) and keeps public/private aligned.
+local batchBefore = at.batchSetCalls
+local casBefore = at.compareAndSetCalls
+atA.logs = {}
+assert(at:runCommand(PLAYER_A, "1").success)
+assert(at.batchSetCalls == batchBefore + 1, "Accepted vote must commit via single State.BatchSet")
+assert(at.compareAndSetCalls == casBefore, "Accepted vote must not use split CompareAndSet calls")
+assert(hasLog(atA.logs, "Vote accepted for option 1 (Round 1 total: 1 | 1:1, 2:0, 3:0)"))
+assert(at.stateStore["server::voting.private"].value.voters[PLAYER_A] == 1)
+assert(at.stateStore["global::voting.public"].value.total == 1)
+
+-- 2. Private revision mismatch during vote -> atomic conflict, zero partial writes.
+atB.logs = {}
+local pubRevBefore = at.stateStore["global::voting.public"].revision
+local bumpedPrivRev = nil
+at.beforeBatchSetHook = function(cl)
+    bumpedPrivRev = bumpKeyRevision(cl, "server::voting.private")
+end
+assert(at:runCommand(PLAYER_B, "2").success)
+assert(hasLog(atB.logs, "Vote action rejected (conflict): Could not commit vote atomically"))
+assert(at.stateStore["server::voting.private"].value.voters[PLAYER_B] == nil, "Private mismatch must NOT record voter")
+assert(at.stateStore["global::voting.public"].value.total == 1, "Private mismatch must NOT increment public total")
+assert(at.stateStore["global::voting.public"].revision == pubRevBefore, "Public revision must remain untouched")
+assert(at.stateStore["server::voting.private"].revision == bumpedPrivRev)
+
+-- 3. Public revision mismatch during vote -> atomic conflict, NEVER records voter without updating total!
+atB.logs = {}
+privRevBefore = at.stateStore["server::voting.private"].revision
+at.beforeBatchSetHook = function(cl)
+    bumpKeyRevision(cl, "global::voting.public")
+end
+assert(at:runCommand(PLAYER_B, "2").success)
+assert(hasLog(atB.logs, "Vote action rejected (conflict): Could not commit vote atomically"))
+assert(at.stateStore["server::voting.private"].value.voters[PLAYER_B] == nil, "Public mismatch must NEVER record private vote without public total")
+assert(at.stateStore["server::voting.private"].revision == privRevBefore, "Private revision must remain untouched on public mismatch")
+assert(at.stateStore["global::voting.public"].value.total == 1, "Public total must remain 1")
+
+-- 4. Failed state transaction (quota_exceeded) -> atomic failure, zero mutation to private or public state.
+atB.logs = {}
+privRevBefore = at.stateStore["server::voting.private"].revision
+pubRevBefore = at.stateStore["global::voting.public"].revision
+at.nextBatchSetError = fail("quota_exceeded", "Simulated state quota exhaustion")
+assert(at:runCommand(PLAYER_B, "2").success)
+assert(hasLog(atB.logs, "Vote action rejected (quota_exceeded): Could not commit vote atomically"))
+assert(at.stateStore["server::voting.private"].value.voters[PLAYER_B] == nil, "Failed transaction must NOT record voter")
+assert(at.stateStore["global::voting.public"].value.total == 1, "Failed transaction must NOT update public total")
+assert(at.stateStore["server::voting.private"].revision == privRevBefore)
+assert(at.stateStore["global::voting.public"].revision == pubRevBefore)
+
+-- Retry after failed transactions succeeds cleanly because Player B was never partially recorded!
+atB.logs = {}
+assert(at:runCommand(PLAYER_B, "2").success)
+assert(hasLog(atB.logs, "Vote accepted for option 2 (Round 1 total: 2 | 1:1, 2:1, 3:0)"))
+assert(at.stateStore["server::voting.private"].value.voters[PLAYER_B] == 2)
+assert(at.stateStore["global::voting.public"].value.total == 2)
+-- Public state consistency across all clients + strict private voter isolation.
+local pubVal = at.stateStore["global::voting.public"].value
+assert(pubVal.voters == nil and pubVal.auditTag == nil and pubVal.connected == nil, "Private fields must never appear in voting.public")
+assert(at:runCommand(PLAYER_A, "results").message == at:runCommand(PLAYER_B, "results").message)
+assert(atA.env.Forma.State.GetScoped({ scope = "server", key = "voting.private" }).code == "permission_denied")
+assert(atA.env.Forma.State.SubscribeScoped({ scope = "server", key = "voting.private" }, function() end).code == "permission_denied")
+
+-- 5. Failed round reset (private mismatch, public mismatch, and transaction error) must NEVER diverge round numbers!
+atOp.logs = {}
+at.beforeBatchSetHook = function(cl)
+    bumpKeyRevision(cl, "server::voting.private")
+end
+assert(at:runCommand(OPERATOR, "reset").success)
+assert(hasLog(atOp.logs, "Vote action rejected (conflict): Could not reset round atomically"))
+assert(at.stateStore["server::voting.private"].value.round == 1)
+assert(at.stateStore["global::voting.public"].value.round == 1)
+assert(at.stateStore["server::voting.private"].value.voters[PLAYER_A] == 1)
+assert(at.stateStore["server::voting.private"].value.voters[PLAYER_B] == 2)
+assert(at.stateStore["global::voting.public"].value.total == 2)
+
+atOp.logs = {}
+at.beforeBatchSetHook = function(cl)
+    bumpKeyRevision(cl, "global::voting.public")
+end
+assert(at:runCommand(OPERATOR, "reset").success)
+assert(hasLog(atOp.logs, "Vote action rejected (conflict): Could not reset round atomically"))
+assert(at.stateStore["server::voting.private"].value.round == 1, "Failed reset must keep private round == public round")
+assert(at.stateStore["global::voting.public"].value.round == 1)
+assert(at.stateStore["server::voting.private"].value.voters[PLAYER_A] == 1, "Failed reset must preserve private voter records")
+assert(at.stateStore["global::voting.public"].value.total == 2, "Failed reset must preserve public totals")
+
+atOp.logs = {}
+at.nextBatchSetError = fail("unavailable", "Simulated state store unavailable")
+assert(at:runCommand(OPERATOR, "reset").success)
+assert(hasLog(atOp.logs, "Vote action rejected (unavailable): Could not reset round atomically"))
+assert(at.stateStore["server::voting.private"].value.round == 1)
+assert(at.stateStore["global::voting.public"].value.round == 1)
+assert(at.stateStore["global::voting.public"].value.total == 2)
+
+-- Subsequent valid atomic reset advances BOTH private and public rounds cleanly to Round 2.
+batchBefore = at.batchSetCalls
+casBefore = at.compareAndSetCalls
+atOp.logs = {}
+assert(at:runCommand(OPERATOR, "reset").success)
+assert(at.batchSetCalls == batchBefore + 1, "Round reset must commit via single State.BatchSet")
+assert(at.compareAndSetCalls == casBefore, "Round reset must not use split CompareAndSet calls")
+assert(hasLog(atOp.logs, "Round reset accepted: now on round 2 (open)"))
+assert(at.stateStore["server::voting.private"].value.round == 2)
+assert(at.stateStore["global::voting.public"].value.round == 2)
+assert(countKeys(at.stateStore["server::voting.private"].value.voters) == 0)
+assert(at.stateStore["global::voting.public"].value.total == 0)
+assert(at:runCommand(PLAYER_A, "results").data.round == 2)
+assert(at:runCommand(PLAYER_B, "results").data.round == 2)
+
+at:disconnectClient(PLAYER_A)
+at:disconnectClient(PLAYER_B)
+at:disconnectClient(OPERATOR)
+at:stopServer()
+
+print("08P multiplayer voting behavioral suite passed (11-step scenario + 16 request lifecycle regressions + atomic State.BatchSet suite, 0 orphans)")

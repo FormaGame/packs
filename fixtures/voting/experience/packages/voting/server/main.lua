@@ -81,23 +81,36 @@ local function makePublicState(round, status, counts, total, winner, winnerLabel
     }
 end
 
-local function initializeState()
-    must(Forma.State.SetScoped(
-        VotingConfig.privateStateAddress,
-        {
-            round = 1,
-            voters = {},
-            connected = {},
-            resetCount = 0,
-            auditTag = auditTag,
-            markerPresent = (type(VotingServerMarker) == "string"),
-        }
-    ), "State.SetScoped(voting.private)")
+local function currentRevisionOrZero(address)
+    local res = Forma.State.GetScoped(address)
+    if res.success and type(res.data) == "table" and type(res.data.revision) == "number" then
+        return res.data.revision
+    end
+    return 0
+end
 
-    must(Forma.State.SetScoped(
-        VotingConfig.publicStateAddress,
-        makePublicState(1, "open", { 0, 0, 0 }, 0, 0, "")
-    ), "State.SetScoped(voting.public)")
+local function initializeState()
+    local privRev = currentRevisionOrZero(VotingConfig.privateStateAddress)
+    local pubRev = currentRevisionOrZero(VotingConfig.publicStateAddress)
+    must(Forma.State.BatchSet({
+        {
+            address = VotingConfig.privateStateAddress,
+            revision = privRev,
+            value = {
+                round = 1,
+                voters = {},
+                connected = {},
+                resetCount = 0,
+                auditTag = auditTag,
+                markerPresent = (type(VotingServerMarker) == "string"),
+            },
+        },
+        {
+            address = VotingConfig.publicStateAddress,
+            revision = pubRev,
+            value = makePublicState(1, "open", { 0, 0, 0 }, 0, 0, ""),
+        },
+    }), "State.BatchSet(initialize)")
 end
 
 local function readAuthoritativeSnapshots()
@@ -184,14 +197,20 @@ local function handleCastVote(context, payload)
     local nextTotal = (pub.total or 0) + 1
     local nextPublic = makePublicState(pub.round, "open", nextCounts, nextTotal, 0, "")
 
-    local privCommit = Forma.State.CompareAndSet(VotingConfig.privateStateAddress, privSnap.revision, nextPrivate)
-    if not privCommit.success then
-        return fail(privCommit.code, "Could not commit vote record")
-    end
-
-    local pubCommit = Forma.State.CompareAndSet(VotingConfig.publicStateAddress, pubSnap.revision, nextPublic)
-    if not pubCommit.success then
-        return fail(pubCommit.code, "Could not publish vote totals")
+    local batchCommit = Forma.State.BatchSet({
+        {
+            address = VotingConfig.privateStateAddress,
+            revision = privSnap.revision,
+            value = nextPrivate,
+        },
+        {
+            address = VotingConfig.publicStateAddress,
+            revision = pubSnap.revision,
+            value = nextPublic,
+        },
+    })
+    if not batchCommit.success then
+        return fail(batchCommit.code, "Could not commit vote atomically")
     end
 
     Forma.Log.Info(string.format(
@@ -318,14 +337,20 @@ local function handleResetRound(context, payload)
     }
     local nextPublic = makePublicState(nextRound, "open", { 0, 0, 0 }, 0, 0, "")
 
-    local privCommit = Forma.State.CompareAndSet(VotingConfig.privateStateAddress, privSnap.revision, nextPrivate)
-    if not privCommit.success then
-        return fail(privCommit.code, "Could not reset private vote records")
-    end
-
-    local pubCommit = Forma.State.CompareAndSet(VotingConfig.publicStateAddress, pubSnap.revision, nextPublic)
-    if not pubCommit.success then
-        return fail(pubCommit.code, "Could not publish new round")
+    local batchCommit = Forma.State.BatchSet({
+        {
+            address = VotingConfig.privateStateAddress,
+            revision = privSnap.revision,
+            value = nextPrivate,
+        },
+        {
+            address = VotingConfig.publicStateAddress,
+            revision = pubSnap.revision,
+            value = nextPublic,
+        },
+    })
+    if not batchCommit.success then
+        return fail(batchCommit.code, "Could not reset round atomically")
     end
 
     Forma.Log.Info(string.format("Voting round reset: round=%d", nextRound))

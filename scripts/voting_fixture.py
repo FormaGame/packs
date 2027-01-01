@@ -929,20 +929,23 @@ forma.exe server resources list --json
 forma.exe server players --json
 ```
 
-## 4. Run Two-Player Scenario (11 Deterministic Steps)
+## 4. Run Two-Player Scenario (11 Deterministic Steps & Expected Transcript)
 
-Launch two packaged Forma clients with separate `-FormaSaved` folders and `-FormaExperience=C:\\FormaTest\\voting\\experience`, join `127.0.0.1:7777`, and follow `expected-messages.json`:
-1. Player A connects -> Round 1 (`open`, `Total: 0`).
-2. Player B connects -> Round 1 (`open`, `Total: 0`).
-3. Player A runs `/vote 1` -> `Vote accepted for option 1 (Round 1 total: 1 | 1:1, 2:0, 3:0)`.
-4. Player B runs `/vote 2` -> `Vote accepted for option 2 (Round 1 total: 2 | 1:1, 2:1, 3:0)`.
-5. Both run `/vote results` -> matching `1) Street racing: 1, 2) Exploration: 1, 3) Free roam: 0 | Total: 2`.
-6. Player A runs `/vote 3` -> refused (`conflict`: `You have already voted in round 1`).
-7. Player B disconnects.
-8. Player B reconnects.
-9. Both run `/vote results` -> consistent `Total: 2`; Player B duplicate vote still refused.
-10. Ordinary player `/vote reset` -> `permission_denied`; authorized operator `/vote reset` -> `Round reset accepted: now on round 2 (open)`.
-11. Both run `/vote results` -> `Round 2 (open) | ... | Total: 0`.
+Launch two packaged Forma clients with separate `-FormaSaved` folders and `-FormaExperience=C:\\FormaTest\\voting\\experience`, join `127.0.0.1:7777`, and compare against `expected-messages.json`:
+
+| Step | Actor | Command / Action | Expected Visible Output |
+| --- | --- | --- | --- |
+| 1 | Player A | Connect | `Voting client synchronized: Round 1 (open) \| What should the next activity be? \| 1) Street racing: 0, 2) Exploration: 0, 3) Free roam: 0 \| Total: 0` |
+| 2 | Player B | Connect | `Voting client synchronized: Round 1 (open) \| What should the next activity be? \| 1) Street racing: 0, 2) Exploration: 0, 3) Free roam: 0 \| Total: 0` |
+| 3 | Player A | `/vote 1` | `Vote accepted for option 1 (Round 1 total: 1 \| 1:1, 2:0, 3:0)` |
+| 4 | Player B | `/vote 2` | `Vote accepted for option 2 (Round 1 total: 2 \| 1:1, 2:1, 3:0)` |
+| 5 | Both | `/vote results` | `Round 1 (open) \| What should the next activity be? \| 1) Street racing: 1, 2) Exploration: 1, 3) Free roam: 0 \| Total: 2 (rev <N>)` |
+| 6 | Player A | `/vote 3` | `Vote action rejected (conflict): You have already voted in round 1` (totals remain `Total: 2`) |
+| 7 | Player B | Disconnect | Peer disconnected; Player B's vote remains in `server:voting.private` |
+| 8 | Player B | Reconnect | Receives current Round 1 baseline (`Total: 2`) via `State.SubscribeScoped` |
+| 9 | Both | `/vote results` (+ Player B `/vote 3`) | Both show `Total: 2`; Player B duplicate `/vote 3` -> `Vote action rejected (conflict): You have already voted in round 1` |
+| 10 | Ordinary / Operator | `/vote reset` | Ordinary player -> `Vote action denied: Missing permission: voting.admin`; authorized operator (`voting.admin`) -> `Round reset accepted: now on round 2 (open)` |
+| 11 | Both | `/vote results` | `Round 2 (open) \| What should the next activity be? \| 1) Street racing: 0, 2) Exploration: 0, 3) Free roam: 0 \| Total: 0 (rev <N>)` |
 
 ## 5. Stop & Cleanup
 
@@ -1170,14 +1173,15 @@ def cmd_verify_all(args: argparse.Namespace) -> None:
         assert srv_val.get("fingerprint") == SDK_FINGERPRINT
         assert srv_val.get("order") == ["demo.voting"]
 
-        # Verify copied profile inside a directory path containing spaces validates cleanly.
-        spaced_prof = tmp_root / "Voting Profile With Spaces" / "voting"
-        shutil.copytree(prof_dir, spaced_prof)
-        enforce_private_permissions(spaced_prof)
-        verify_windows_profile_permissions(spaced_prof)
-        spaced_val = json.loads(run_cli(cli_path, spaced_prof, "server", "validate", "--json", env_override=env).stdout)
-        if not spaced_val.get("ok") or not spaced_val.get("valid"):
-            raise RuntimeError(f"Spaced profile CLI server validate failed: {spaced_val}")
+        # Verify copied profiles inside paths containing spaces and Unicode validate cleanly.
+        for label in ("Voting Profile With Spaces", "Voting Caf\u00e9 Space"):
+            spaced_prof = tmp_root / label / "voting"
+            shutil.copytree(prof_dir, spaced_prof)
+            enforce_private_permissions(spaced_prof)
+            verify_windows_profile_permissions(spaced_prof)
+            spaced_val = json.loads(run_cli(cli_path, spaced_prof, "server", "validate", "--json", env_override=env).stdout)
+            if not spaced_val.get("ok") or not spaced_val.get("valid"):
+                raise RuntimeError(f"Profile CLI server validate failed for {label!r}: {spaced_val}")
 
         # 3. Relocated experience passes install --frozen
         reloc_exp = tmp_root / "Relocated Voting Experience"

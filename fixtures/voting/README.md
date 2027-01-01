@@ -11,7 +11,7 @@ An independent third-party creator can build a complete server-authoritative mul
 - **Default Options:** `1. Street racing`, `2. Exploration`, `3. Free roam`
 - **Commands:** `/vote`, `/vote 1`, `/vote 2`, `/vote 3`, `/vote results`, plus operator-only `/vote close` and `/vote reset`.
 - **Server Authority:** The server VM owns the active round, question, options, totals, eligibility, private per-player vote records, round closure, and round reset. Client-supplied identity, counts, or eligibility are never trusted.
-- **Zero-Polling Synchronization:** Public voting state replicates via `Forma.State.SetScoped` / `CompareAndSet` (`scope = "global"`) and pushes automatically to clients via `Forma.State.SubscribeScoped`, including on late join and reconnect.
+- **Zero-Polling Synchronization & Atomic State:** Public voting state and server-private voter records commit together atomically via `Forma.State.BatchSet` (with per-key revision checks on both `scope = "server"` and `scope = "global"`) and push automatically to clients via `Forma.State.SubscribeScoped`, including on late join and reconnect.
 - **Strict Client/Server Separation:** Private voter records live in `scope = "server"` state (`voting.private`), server-only config (`voting.audit_tag`) stays in `operator/config/demo.voting/server.json`, and `server/marker.lua` proves server scripts never enter client split packages.
 
 ## Files in This Fixture
@@ -58,11 +58,11 @@ All validation belongs in `handleCastVote` inside `server/main.lua`:
 1. Read player identity exclusively from `context.sender` (injected by the native transport).
 2. Enforce `Forma.Permissions.Has("voting.vote", sender)`.
 3. Verify integer `payload.round == activeRound`, `status == "open"`, `1 <= payload.option <= optionCount`, and `private.voters[sender] == nil`.
-4. Commit private and public state with `Forma.State.CompareAndSet` using their live revisions.
+4. Commit both `voting.private` and `voting.public` atomically in one `Forma.State.BatchSet` transaction using their live pre-commit revisions so a conflict or failure never leaves partial state.
 
 ### 4. Synchronize State Without Polling
 
-- Write public data on the server using `Forma.State.SetScoped` / `CompareAndSet` on `{ scope = "global", key = "voting.public" }`.
+- Commit mutually dependent private (`scope = "server"`) and public (`scope = "global"`) updates together using `Forma.State.BatchSet` with each address's expected `revision` (and use `Forma.State.CompareAndSet` for single-key updates such as closing a round or updating presence).
 - Keep sensitive or per-player records on `{ scope = "server", key = "voting.private" }` — Unreal rejects client reads on `scope = "server"`.
 - Subscribe once on clients via `Forma.State.SubscribeScoped` and unsubscribe in `OnStop` via `Forma.Subscriptions.Unsubscribe`.
 

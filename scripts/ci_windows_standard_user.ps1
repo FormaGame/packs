@@ -34,6 +34,10 @@ $votingSmokeParent = Join-Path $WorkRoot "voting-setup-smoke"
 $votingSmokeProfile = Join-Path $votingSmokeParent "voting"
 $votingSpaceParent = Join-Path $WorkRoot "voting space profile test"
 $votingSpaceProfile = Join-Path $votingSpaceParent "voting"
+$votingUnicodeParent = Join-Path $WorkRoot ("voting caf" + [char]0x00E9 + " space test")
+$votingUnicodeProfile = Join-Path $votingUnicodeParent "voting"
+$votingPs51Parent = Join-Path $WorkRoot ("voting ps51 " + [char]0x00E9 + " test")
+$votingPs51Profile = Join-Path $votingPs51Parent "voting"
 $votingBadParent = Join-Path $WorkRoot "voting-negative-check"
 $votingBadProfile = Join-Path $votingBadParent "voting"
 
@@ -41,6 +45,8 @@ New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
 New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
 New-Item -ItemType Directory -Path $votingSmokeParent -Force | Out-Null
 New-Item -ItemType Directory -Path $votingSpaceParent -Force | Out-Null
+New-Item -ItemType Directory -Path $votingUnicodeParent -Force | Out-Null
+New-Item -ItemType Directory -Path $votingPs51Parent -Force | Out-Null
 New-Item -ItemType Directory -Path $votingBadParent -Force | Out-Null
 
 $oldTemp = $env:TEMP
@@ -71,9 +77,11 @@ try {
     Write-Host "=== [Standard User] voting-server-setup.ps1 ACL & lifecycle regression suite ==="
     $setupScript = (Resolve-Path "scripts/voting-server-setup.ps1").Path
 
-    # 1. Fresh profile creation + private ACL application + server validate
+    # 1. Fresh profile creation + idempotent repeated setup + private ACL application + server validate
     & $setupScript -Action setup -ProfileDir $votingSmokeProfile -Cli $Cli
     if ($LASTEXITCODE -ne 0) { throw "voting-server-setup.ps1 setup failed (exit $LASTEXITCODE)" }
+    & $setupScript -Action setup -ProfileDir $votingSmokeProfile -Cli $Cli
+    if ($LASTEXITCODE -ne 0) { throw "voting-server-setup.ps1 idempotent repeated setup failed (exit $LASTEXITCODE)" }
 
     # 2. Reading server.toml and nested operator configuration after ACLs are applied
     $serverTomlPath = Join-Path $votingSmokeProfile "server.toml"
@@ -110,10 +118,30 @@ try {
     & $setupScript -Action revoke-admin -ProfileDir $votingSmokeProfile -Cli $Cli
     if ($LASTEXITCODE -ne 0) { throw "voting-server-setup.ps1 revoke-admin failed (exit $LASTEXITCODE)" }
 
-    # 5. Copying an existing profile into a path containing spaces, re-applying ACLs via seal, and validating
+    # 5. Copying an existing profile into paths containing spaces and Unicode, re-applying ACLs via seal, and validating
     Copy-Item -LiteralPath $votingSmokeProfile -Destination $votingSpaceProfile -Recurse -Force
     & $setupScript -Action seal -ProfileDir $votingSpaceProfile -Cli $Cli
     if ($LASTEXITCODE -ne 0) { throw "voting-server-setup.ps1 seal failed on copied profile with spaces (exit $LASTEXITCODE)" }
+
+    & $setupScript -Action setup -ProfileDir $votingUnicodeProfile -Cli $Cli
+    if ($LASTEXITCODE -ne 0) { throw "voting-server-setup.ps1 setup failed on Unicode + spaced path (exit $LASTEXITCODE)" }
+    & $setupScript -Action seal -ProfileDir $votingUnicodeProfile -Cli $Cli
+    if ($LASTEXITCODE -ne 0) { throw "voting-server-setup.ps1 seal failed on Unicode + spaced path (exit $LASTEXITCODE)" }
+
+    # 5b. Exercise Windows PowerShell 5.1 compatibility (.NET Framework SetAccessControl fallback)
+    $winPs51 = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+    if (Test-Path -LiteralPath $winPs51) {
+        Write-Host "=== [Standard User] Windows PowerShell 5.1 setup/seal/cleanup smoke ==="
+        & $winPs51 -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $setupScript -Action setup -ProfileDir $votingPs51Profile -Cli $Cli
+        if ($LASTEXITCODE -ne 0) { throw "Windows PowerShell 5.1 setup failed (exit $LASTEXITCODE)" }
+        & $winPs51 -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $setupScript -Action seal -ProfileDir $votingPs51Profile -Cli $Cli
+        if ($LASTEXITCODE -ne 0) { throw "Windows PowerShell 5.1 seal failed (exit $LASTEXITCODE)" }
+        & $winPs51 -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $setupScript -Action cleanup -ProfileDir $votingPs51Profile -RemoveProfileDir
+        if ($LASTEXITCODE -ne 0) { throw "Windows PowerShell 5.1 cleanup failed (exit $LASTEXITCODE)" }
+        if (Test-Path -LiteralPath $votingPs51Profile) {
+            throw "Windows PowerShell 5.1 cleanup did not remove owned profile: $votingPs51Profile"
+        }
+    }
 
     # 6. Negative test: tampered operator/network.json must fail for digest conflict, NOT Access Denied
     Copy-Item -LiteralPath $votingSmokeProfile -Destination $votingBadProfile -Recurse -Force
@@ -142,8 +170,8 @@ try {
         Write-Host "Verified negative tampered profile rejected for exact digest reason."
     } finally { Pop-Location }
 
-    # 7. Cleanup owned profiles (both regular and spaces-in-path)
-    foreach ($p in @($votingSmokeProfile, $votingSpaceProfile, $votingBadProfile)) {
+    # 7. Cleanup owned profiles (regular, spaces-in-path, Unicode+spaces, and negative copy)
+    foreach ($p in @($votingSmokeProfile, $votingSpaceProfile, $votingUnicodeProfile, $votingBadProfile)) {
         & $setupScript -Action cleanup -ProfileDir $p -RemoveProfileDir
         if ($LASTEXITCODE -ne 0) { throw "voting-server-setup.ps1 cleanup failed for $p (exit $LASTEXITCODE)" }
         if (Test-Path -LiteralPath $p) {
@@ -161,6 +189,8 @@ try {
     foreach ($dir in @(
         $votingSmokeProfile, $votingSmokeParent,
         $votingSpaceProfile, $votingSpaceParent,
+        $votingUnicodeProfile, $votingUnicodeParent,
+        $votingPs51Profile, $votingPs51Parent,
         $votingBadProfile, $votingBadParent,
         $tmpDir, $dataDir
     )) {

@@ -101,7 +101,17 @@ function Write-Utf8Lf([string]$PathValue, [string]$Content) {
 }
 
 function Get-Sha256([string]$PathValue) {
-    return (Get-FileHash -Algorithm SHA256 -LiteralPath $PathValue).Hash.ToLowerInvariant()
+    $alg = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($PathValue)
+        try {
+            return ([System.BitConverter]::ToString($alg.ComputeHash($stream)).Replace("-", "")).ToLowerInvariant()
+        } finally {
+            $stream.Dispose()
+        }
+    } finally {
+        $alg.Dispose()
+    }
 }
 
 function Set-DirectoryPrivateAcl([System.IO.DirectoryInfo]$Directory, [System.Security.AccessControl.DirectorySecurity]$Acl) {
