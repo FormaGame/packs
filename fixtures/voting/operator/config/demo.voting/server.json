@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "values": {
+    "voting": {
+      "audit_tag": "demo-voting-server-only-config"
+    }
+  }
+}

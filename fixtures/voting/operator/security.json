@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "profile": "strict",
+  "deny": [],
+  "session": {
+    "frameUs": 6000
+  },
+  "resources": {
+    "demo.voting": {
+      "standalone": {
+        "allow": [
+          "commands",
+          "log",
+          "native.observe",
+          "network.client",
+          "resources",
+          "session.read",
+          "state.read",
+          "subscriptions.remove",
+          "tasks"
+        ]
+      },
+      "client": {
+        "allow": [
+          "commands",
+          "log",
+          "native.observe",
+          "network.client",
+          "resources",
+          "session.read",
+          "state.read",
+          "subscriptions.remove",
+          "tasks"
+        ]
+      },
+      "server": {
+        "allow": [
+          "config.read",
+          "log",
+          "network.receive",
+          "permissions.check",
+          "resources",
+          "runtime.read",
+          "server.read",
+          "session.read",
+          "state.read",
+          "state.write",
+          "subscriptions.remove"
+        ]
+      }
+    }
+  }
+}

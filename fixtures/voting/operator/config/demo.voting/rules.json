@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "rules": {
+    "voting.question": {
+      "kind": "string",
+      "visibility": "public",
+      "fallback": "What should the next activity be?"
+    },
+    "voting.option1": {
+      "kind": "string",
+      "visibility": "public",
+      "fallback": "Street racing"
+    },
+    "voting.option2": {
+      "kind": "string",
+      "visibility": "public",
+      "fallback": "Exploration"
+    },
+    "voting.option3": {
+      "kind": "string",
+      "visibility": "public",
+      "fallback": "Free roam"
+    },
+    "voting.audit_tag": {
+      "kind": "string",
+      "visibility": "server"
+    }
+  }
+}

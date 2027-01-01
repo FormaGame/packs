@@ -1,0 +1,32 @@
+schema = 1
+
+[package]
+id = "demo.voting"
+name = "Demo Multiplayer Voting"
+type = "resource"
+version = "1.0.0"
+runtime = "^1.0.0"
+capabilities = [
+    "commands",
+    "config.read",
+    "log",
+    "native.observe",
+    "network.client",
+    "network.receive",
+    "permissions.check",
+    "resources",
+    "runtime.read",
+    "server.read",
+    "session.read",
+    "state.read",
+    "state.write",
+    "subscriptions.remove",
+    "tasks",
+]
+
+[scripts]
+shared = ["shared/config.lua"]
+client = ["client/main.lua"]
+server = ["server/marker.lua", "server/main.lua"]
+
+[dependencies]

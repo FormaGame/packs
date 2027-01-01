@@ -187,13 +187,15 @@ class ShopScenariosUnitTests(unittest.TestCase):
 
     def test_ci_workflow_pins_framework_1_0_0_and_windows_artifact(self):
         wf = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
-        self.assertIn("6788403f0a14a318185e6a9fd52a57173c48fc45", wf)
-        self.assertIn("c1c645a0a222b8869d3fb54f2cb83b801f85707e", wf)
+        self.assertIn("9a7d51006c9116cee258798aea216a5222f86106", wf)
+        self.assertIn("bb54f37f85ad1ab985b7a8fd54aa7c9be1928ed6", wf)
         self.assertNotIn("bc795a7", wf)
         self.assertIn("ubuntu-24.04", wf)
         self.assertIn("windows-2025", wf)
         self.assertIn("name: forma-shop-test-1.0.0", wf)
+        self.assertIn("name: forma-voting-test-1.0.0", wf)
         self.assertIn("shop-test.ps1", wf)
+        self.assertIn("voting_fixture.py", wf)
         self.assertIn("RUNNER_TEMP", wf)
         self.assertIn("-WorkDir", wf)
         self.assertIn("test_shop_test_ps1.ps1", wf)

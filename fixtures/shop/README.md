@@ -2,9 +2,9 @@
 
 > **Framework 1.0.0 local test fixture — NOT a published official pack.**
 > Official gameplay frameworks (`forma.core`, `forma.economy`, etc.) are not implemented yet. Historical `0.1.0` regression inputs remain frozen under `resources/`, `bundles/`, and `experiences/playground/`. This folder (`fixtures/shop/`) holds the Framework `1.0.0` `demo.*` test experience verified against:
-> - CLI `6788403f0a14a318185e6a9fd52a57173c48fc45`
-> - SDK `c1c645a0a222b8869d3fb54f2cb83b801f85707e` (distribution `0b2f3c309419ea5ead47d8eec51a27ebf7aeb620`, contract fingerprint `ad046f15d70cdcfa1028c1be59e0c8ca17897354c8ab6a79292c47a3414921cc`)
-> - Reviewed Unreal runtime baseline `08757854380862f5a2c98fd50dee0f594668a987` (live runtime integration is Prompt 06)
+> - CLI `9a7d51006c9116cee258798aea216a5222f86106`
+> - SDK `bb54f37f85ad1ab985b7a8fd54aa7c9be1928ed6` (distribution `bb8ca98a30bea2b4b241f271c77630236acbd1c6`, contract fingerprint `988ffbcdd1e26da08e65daed478978c9e800847100c18da7ac03aed13e4504ac`)
+> - Reviewed Unreal runtime baseline `73a06c8bd0e6c5cbd504b2062c25f39e6c082c3c`
 
 ## Included Resources
 

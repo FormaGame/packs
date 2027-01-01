@@ -1,0 +1,7 @@
+schema = 1
+
+[dependencies]
+"demo.voting" = "^1.0.0"
+
+[sources]
+"demo.voting" = "packages/voting"

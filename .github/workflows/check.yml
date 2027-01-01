@@ -4,8 +4,8 @@ permissions:
   contents: read
 
 env:
-  FORMA_CLI_REF: 6788403f0a14a318185e6a9fd52a57173c48fc45
-  FORMA_SDK_REF: c1c645a0a222b8869d3fb54f2cb83b801f85707e
+  FORMA_CLI_REF: 9a7d51006c9116cee258798aea216a5222f86106
+  FORMA_SDK_REF: bb54f37f85ad1ab985b7a8fd54aa7c9be1928ed6
 
 jobs:
   verify-linux:
@@ -29,8 +29,10 @@ jobs:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config lua5.4
       - run: cargo build --locked --manifest-path .cli/Cargo.toml
-      - run: find resources fixtures/shop tests -name '*.lua' -print0 | xargs -0 -n1 luac5.4 -p
-      - run: lua5.4 tests/shop_behavior.lua
+      - run: find resources fixtures/shop fixtures/voting tests -name '*.lua' -print0 | xargs -0 -n1 luac5.4 -p
+      - run: |
+          lua5.4 tests/shop_behavior.lua
+          lua5.4 tests/voting_behavior.lua
       - name: Verify historical regression packs and discovery fixtures
         env:
           FORMA_DATA_DIR: ${{ runner.temp }}/forma-data
@@ -40,16 +42,21 @@ jobs:
           diff -u fixtures/expected.json fixtures/generated/expected.json
           python3 scripts/fixtures.py --cli .cli/target/debug/forma --check --output "$RUNNER_TEMP/second copy"
           diff -ru fixtures/generated "$RUNNER_TEMP/second copy"
-      - name: Verify Framework 1.0.0 shop experience and deterministic bundle
+      - name: Verify Framework 1.0.0 shop and voting experiences and deterministic bundles
         run: |
           CLI="$(realpath .cli/target/debug/forma)"
           SDK="$(realpath .sdk)"
           python3 scripts/shop_scenarios.py verify-all --cli "$CLI" --sdk "$SDK"
+          python3 scripts/voting_fixture.py verify-all --cli "$CLI" --sdk "$SDK"
           FORMA_CLI="$CLI" python3 -m unittest discover -s tests -v
-          python3 scripts/shop_scenarios.py package --cli "$CLI" --output "$RUNNER_TEMP/bundle-a" --zip "$RUNNER_TEMP/a.zip"
-          python3 scripts/shop_scenarios.py package --cli "$CLI" --output "$RUNNER_TEMP/bundle-b" --zip "$RUNNER_TEMP/b.zip"
-          diff -ru "$RUNNER_TEMP/bundle-a" "$RUNNER_TEMP/bundle-b"
-          cmp "$RUNNER_TEMP/a.zip" "$RUNNER_TEMP/b.zip"
+          python3 scripts/shop_scenarios.py package --cli "$CLI" --output "$RUNNER_TEMP/shop-a" --zip "$RUNNER_TEMP/shop-a.zip"
+          python3 scripts/shop_scenarios.py package --cli "$CLI" --output "$RUNNER_TEMP/shop-b" --zip "$RUNNER_TEMP/shop-b.zip"
+          diff -ru "$RUNNER_TEMP/shop-a" "$RUNNER_TEMP/shop-b"
+          cmp "$RUNNER_TEMP/shop-a.zip" "$RUNNER_TEMP/shop-b.zip"
+          python3 scripts/voting_fixture.py package --cli "$CLI" --output "$RUNNER_TEMP/voting-a" --zip "$RUNNER_TEMP/voting-a.zip"
+          python3 scripts/voting_fixture.py package --cli "$CLI" --output "$RUNNER_TEMP/voting-b" --zip "$RUNNER_TEMP/voting-b.zip"
+          diff -ru "$RUNNER_TEMP/voting-a" "$RUNNER_TEMP/voting-b"
+          cmp "$RUNNER_TEMP/voting-a.zip" "$RUNNER_TEMP/voting-b.zip"
 
   verify-windows:
     runs-on: windows-2025
@@ -99,7 +106,7 @@ jobs:
           for rel in f1:
               assert (root1 / rel).read_bytes() == (root2 / rel).read_bytes(), f"diff in {rel}"
           print(f"Verified {len(f1)} deterministic fixture files on Windows.")
-      - name: Verify Framework 1.0.0 shop experience and assemble Windows artifact
+      - name: Verify Framework 1.0.0 shop and voting experiences and assemble Windows artifacts
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -107,50 +114,68 @@ jobs:
           $sdk = (Resolve-Path '.sdk').Path
           python scripts/shop_scenarios.py verify-all --cli $cli --sdk $sdk
           if ($LASTEXITCODE -ne 0) { throw 'shop_scenarios.py verify-all failed' }
+          python scripts/voting_fixture.py verify-all --cli $cli --sdk $sdk
+          if ($LASTEXITCODE -ne 0) { throw 'voting_fixture.py verify-all failed' }
           $env:FORMA_CLI = $cli
           python -m unittest discover -s tests -v
           if ($LASTEXITCODE -ne 0) { throw 'unittest failed' }
 
-          $bundle = 'dist/forma-shop-test-1.0.0'
-          $repro = Join-Path $env:RUNNER_TEMP 'repro-bundle'
-          python scripts/shop_scenarios.py package --cli $cli --output $bundle --zip (Join-Path $env:RUNNER_TEMP 'a.zip') --overwrite
-          if ($LASTEXITCODE -ne 0) { throw 'package failed' }
-          python scripts/shop_scenarios.py package --cli $cli --output $repro --zip (Join-Path $env:RUNNER_TEMP 'b.zip') --overwrite
-          if ($LASTEXITCODE -ne 0) { throw 'second package failed' }
+          $shopBundle = 'dist/forma-shop-test-1.0.0'
+          $shopRepro = Join-Path $env:RUNNER_TEMP 'repro-shop'
+          python scripts/shop_scenarios.py package --cli $cli --output $shopBundle --zip (Join-Path $env:RUNNER_TEMP 'shop-a.zip') --overwrite
+          if ($LASTEXITCODE -ne 0) { throw 'shop package failed' }
+          python scripts/shop_scenarios.py package --cli $cli --output $shopRepro --zip (Join-Path $env:RUNNER_TEMP 'shop-b.zip') --overwrite
+          if ($LASTEXITCODE -ne 0) { throw 'second shop package failed' }
 
-          # Verify every recorded SHA-256 in checksums.sha256
-          Push-Location $bundle
-          try {
-              Get-Content checksums.sha256 | ForEach-Object {
-                  $expected, $rel = $_ -split '  ', 2
-                  $actual = (Get-FileHash -Algorithm SHA256 $rel).Hash.ToLowerInvariant()
-                  if ($actual -ne $expected) { throw "Checksum mismatch: $rel" }
+          $voteBundle = 'dist/forma-voting-test-1.0.0'
+          $voteRepro = Join-Path $env:RUNNER_TEMP 'repro-voting'
+          python scripts/voting_fixture.py package --cli $cli --output $voteBundle --zip (Join-Path $env:RUNNER_TEMP 'vote-a.zip') --overwrite
+          if ($LASTEXITCODE -ne 0) { throw 'voting package failed' }
+          python scripts/voting_fixture.py package --cli $cli --output $voteRepro --zip (Join-Path $env:RUNNER_TEMP 'vote-b.zip') --overwrite
+          if ($LASTEXITCODE -ne 0) { throw 'second voting package failed' }
+
+          foreach ($bundle in @($shopBundle, $voteBundle)) {
+              Push-Location $bundle
+              try {
+                  Get-Content checksums.sha256 | ForEach-Object {
+                      $expected, $rel = $_ -split '  ', 2
+                      $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $rel).Hash.ToLowerInvariant()
+                      if ($actual -ne $expected) { throw "Checksum mismatch in ${bundle}: $rel" }
+                  }
+              } finally {
+                  Pop-Location
               }
-          } finally {
-              Pop-Location
           }
 
-          # Execute the shipped PowerShell automation in an explicit isolated RUNNER_TEMP workspace
+          # Execute the shipped shop PowerShell automation in an explicit isolated RUNNER_TEMP workspace
           $ciWorkDir = Join-Path $env:RUNNER_TEMP ('forma-shop-verify-' + [guid]::NewGuid().ToString('N'))
-          & (Join-Path (Join-Path $bundle 'scripts') 'shop-test.ps1') -Action verify-offline -WorkDir $ciWorkDir -Cli $cli
+          & (Join-Path (Join-Path $shopBundle 'scripts') 'shop-test.ps1') -Action verify-offline -WorkDir $ciWorkDir -Cli $cli
           if ($LASTEXITCODE -ne 0) { throw 'shop-test.ps1 verify-offline failed' }
           if (Test-Path -LiteralPath $ciWorkDir) { throw "CI verify workspace was not cleaned up: $ciWorkDir" }
 
           # Run full PowerShell safety, cleanup, Unicode/spaces, and permission regression suite
           $psTestRoot = Join-Path $env:RUNNER_TEMP ('forma-shop-ps-tests-' + [guid]::NewGuid().ToString('N'))
-          & tests/test_shop_test_ps1.ps1 -Cli $cli -ScriptPath (Join-Path (Join-Path $bundle 'scripts') 'shop-test.ps1') -TestRoot $psTestRoot
+          & tests/test_shop_test_ps1.ps1 -Cli $cli -ScriptPath (Join-Path (Join-Path $shopBundle 'scripts') 'shop-test.ps1') -TestRoot $psTestRoot
           if ($LASTEXITCODE -ne 0) { throw 'test_shop_test_ps1.ps1 failed' }
-      - name: Verify deterministic Windows test bundle archive
+      - name: Verify deterministic Windows test bundle archives
         shell: python {0}
         run: |
           import os, pathlib
           tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
-          assert (tmp / "a.zip").read_bytes() == (tmp / "b.zip").read_bytes(), "bundle zip is not deterministic"
-          print("Verified deterministic Windows test bundle zip.")
-      - name: Upload Windows test distribution artifact
+          assert (tmp / "shop-a.zip").read_bytes() == (tmp / "shop-b.zip").read_bytes(), "shop bundle zip is not deterministic"
+          assert (tmp / "vote-a.zip").read_bytes() == (tmp / "vote-b.zip").read_bytes(), "voting bundle zip is not deterministic"
+          print("Verified deterministic Windows shop and voting bundle zips.")
+      - name: Upload Windows shop test distribution artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: forma-shop-test-1.0.0
           path: dist/forma-shop-test-1.0.0/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload Windows voting test distribution artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: forma-voting-test-1.0.0
+          path: dist/forma-voting-test-1.0.0/
           if-no-files-found: error
           retention-days: 14

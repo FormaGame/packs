@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "values": {
+    "voting": {
+      "question": "What should the next activity be?",
+      "option1": "Street racing",
+      "option2": "Exploration",
+      "option3": "Free roam"
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "everyone": {
+    "allow": [
+      "voting.vote"
+    ],
+    "deny": [],
+    "roles": []
+  },
+  "players": {}
+}

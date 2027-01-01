@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "routes": {
+    "demo.voting": {
+      "toServer": {
+        "vote.cast": {
+          "kind": "request",
+          "fields": {
+            "round": "integer",
+            "option": "integer"
+          },
+          "reply": {
+            "round": "integer",
+            "option": "integer",
+            "count1": "integer",
+            "count2": "integer",
+            "count3": "integer",
+            "total": "integer",
+            "status": "string"
+          }
+        },
+        "vote.close": {
+          "kind": "request",
+          "fields": {
+            "round": "integer"
+          },
+          "reply": {
+            "round": "integer",
+            "status": "string",
+            "winner": "integer",
+            "winnerLabel": "string",
+            "total": "integer"
+          }
+        },
+        "vote.reset": {
+          "kind": "request",
+          "fields": {
+            "round": "integer"
+          },
+          "reply": {
+            "round": "integer",
+            "status": "string"
+          }
+        }
+      }
+    }
+  }
+}

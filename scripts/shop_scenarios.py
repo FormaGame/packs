@@ -23,11 +23,11 @@ import time
 import zipfile
 
 SDK_VERSION = "1.0.0"
-SDK_COMMIT = "c1c645a0a222b8869d3fb54f2cb83b801f85707e"
-SDK_DISTRIBUTION_COMMIT = "0b2f3c309419ea5ead47d8eec51a27ebf7aeb620"
-SDK_FINGERPRINT = "ad046f15d70cdcfa1028c1be59e0c8ca17897354c8ab6a79292c47a3414921cc"
-CLI_COMMIT = "6788403f0a14a318185e6a9fd52a57173c48fc45"
-FORMA_COMMIT = "08757854380862f5a2c98fd50dee0f594668a987"
+SDK_COMMIT = "bb54f37f85ad1ab985b7a8fd54aa7c9be1928ed6"
+SDK_DISTRIBUTION_COMMIT = "bb8ca98a30bea2b4b241f271c77630236acbd1c6"
+SDK_FINGERPRINT = "988ffbcdd1e26da08e65daed478978c9e800847100c18da7ac03aed13e4504ac"
+CLI_COMMIT = "9a7d51006c9116cee258798aea216a5222f86106"
+FORMA_COMMIT = "73a06c8bd0e6c5cbd504b2062c25f39e6c082c3c"
 ARTIFACT_NAME = "forma-shop-test-1.0.0"
 PERMISSION_NAME = "demo.shop.view"
 PERMISSION_PATTERN = re.compile(r"^[a-z][a-z0-9_]*([.][a-z][a-z0-9_]*)*$")
@@ -678,9 +678,12 @@ def build_windows_bundle(src: Path, cli: str, out_dir: Path, overwrite: bool = F
     runbook = render_windows_runbook()
     write_lf(out_dir / "WINDOWS_RUNBOOK.md", runbook)
 
-    # Write deterministic checksums.sha256 for all files in the Windows handoff folder.
+    # Write deterministic checksums.sha256 sorted by POSIX path across all OSes.
     checksum_lines = []
-    for file_path in sorted(p for p in out_dir.rglob("*") if p.is_file() and p.name != "checksums.sha256"):
+    for file_path in sorted(
+        (p for p in out_dir.rglob("*") if p.is_file() and p.name != "checksums.sha256"),
+        key=lambda p: p.relative_to(out_dir).as_posix(),
+    ):
         rel = file_path.relative_to(out_dir).as_posix()
         checksum_lines.append(f"{sha256_file(file_path)}  {rel}")
     write_lf(out_dir / "checksums.sha256", "\n".join(checksum_lines) + "\n")
