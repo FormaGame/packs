@@ -79,11 +79,16 @@ class VotingFixtureTests(unittest.TestCase):
         setup_text = (ROOT / "scripts" / "voting-server-setup.ps1").read_text(encoding="utf-8")
         self.assertIn('GetFileName($norm) -cne "voting"', setup_text)
         self.assertIn("Invoke-ServerValidate", setup_text)
-        self.assertIn("*${sid}:(OI)(CI)F", setup_text)
+        self.assertIn("Assert-PrivateProfileAcl", setup_text)
+        self.assertIn("System.Security.AccessControl.DirectorySecurity", setup_text)
+        self.assertIn("System.Security.AccessControl.FileSecurity", setup_text)
+        self.assertIn("InheritanceFlags]::None", setup_text)
+        self.assertNotIn("icacls", setup_text)
         ci_std = (ROOT / "scripts" / "ci_windows_standard_user.ps1").read_text(encoding="utf-8")
         self.assertIn("WindowsBuiltInRole]::Administrator", ci_std)
         self.assertIn("voting_fixture.py verify-all", ci_std)
         self.assertIn("unittest discover", ci_std)
+        self.assertIn("voting space profile test", ci_std)
         wf = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
         self.assertIn("New-LocalUser", wf)
         self.assertIn("S-1-5-32-545", wf)
@@ -111,36 +116,123 @@ class VotingFixtureTests(unittest.TestCase):
                 expected_code="invalid_profile",
                 required_substrings=("operator/network.json", "digest"),
             )
-        # ACL error MUST NOT satisfy a negative profile test even if code is invalid_profile.
-        with self.assertRaises(RuntimeError):
-            vf.assert_server_validate_rejection(
-                json.dumps({
-                    "ok": False,
-                    "code": "invalid_profile",
-                    "error": "invalid_profile: restrict profile folder to its operator",
-                }),
-                expected_code="invalid_profile",
-                required_substrings=("operator/network.json", "digest"),
-            )
+        # ACL or Access Denied error MUST NOT satisfy a negative profile test.
+        for bad_err in (
+            "invalid_profile: restrict profile folder to its operator",
+            "invalid_profile: protect server.toml: Access is denied. (os error 5)",
+        ):
+            with self.assertRaises(RuntimeError):
+                vf.assert_server_validate_rejection(
+                    json.dumps({
+                        "ok": False,
+                        "code": "invalid_profile",
+                        "error": bad_err,
+                    }),
+                    expected_code="invalid_profile",
+                    required_substrings=("operator/network.json", "digest"),
+                    forbidden_substrings=("without elevation", "restrict profile folder", "access is denied", "os error 5"),
+                )
 
-    def test_enforce_private_permissions_windows_uses_owner_sid_icacls(self):
-        calls = []
+    def test_enforce_private_permissions_windows_applies_distinct_dir_and_file_sddls(self):
+        sid = "S-1-5-21-1-2-3-1001"
+        self.assertEqual(vf.build_windows_private_sddl(sid, is_dir=True), f"D:P(A;OICI;FA;;;{sid})")
+        self.assertEqual(vf.build_windows_private_sddl(sid, is_dir=False), f"D:P(A;;FA;;;{sid})")
 
-        def fake_run(cmd, **kwargs):
-            calls.append(cmd)
-            if cmd[0] == "whoami":
-                return subprocess.CompletedProcess(cmd, 0, stdout='"HOST\\formauser","S-1-5-21-1-2-3-1001"\n', stderr="")
-            return subprocess.CompletedProcess(cmd, 0, stdout="processed 1 files\n", stderr="")
+        with tempfile.TemporaryDirectory() as tmp:
+            prof = Path(tmp) / "Voting With Spaces" / "voting"
+            (prof / "operator" / "config").mkdir(parents=True)
+            (prof / "server.toml").write_text("schema = 1\n", encoding="utf-8")
+            (prof / "operator" / "network.json").write_text("{}\n", encoding="utf-8")
+            (prof / "operator" / "config" / "server.json").write_text("{}\n", encoding="utf-8")
 
-        fake_dir = Path("/tmp/fake-voting")
-        with mock.patch.object(vf.os, "name", "nt"), mock.patch.object(vf.subprocess, "run", side_effect=fake_run):
-            vf.enforce_private_permissions(fake_dir)
-        self.assertEqual(len(calls), 2)
-        self.assertEqual(calls[0][:2], ["whoami", "/user"])
-        self.assertEqual(
-            calls[1],
-            ["icacls", str(fake_dir), "/inheritance:r", "/grant:r", "*S-1-5-21-1-2-3-1001:(OI)(CI)F", "/T", "/Q"],
-        )
+            applied = []
+            cleared = []
+            with (
+                mock.patch.object(vf.os, "name", "nt"),
+                mock.patch.object(vf, "current_windows_sid", return_value=sid),
+                mock.patch.object(vf, "_apply_windows_private_acl", side_effect=lambda p, s: applied.append((p, s))),
+                mock.patch.object(vf, "_clear_windows_readonly_attr", side_effect=lambda p: cleared.append(p)),
+            ):
+                vf.enforce_private_permissions(prof)
+
+            dir_calls = [(p, s) for p, s in applied if s == f"D:P(A;OICI;FA;;;{sid})"]
+            file_calls = [(p, s) for p, s in applied if s == f"D:P(A;;FA;;;{sid})"]
+            self.assertEqual(len(dir_calls), 3)
+            self.assertEqual(len(file_calls), 3)
+            self.assertEqual(len(cleared), 3)
+            # All directories must be secured top-down before any regular file.
+            self.assertEqual(applied[:3], dir_calls)
+            self.assertEqual(dir_calls[0][0], prof)
+            self.assertTrue(all(p.is_file() for p, _ in file_calls))
+            self.assertFalse(any("OICI" in s for _, s in file_calls))
+
+    def test_evaluate_windows_acl_diagnostics_detects_empty_dacl_and_bad_file_flags(self):
+        sid = "S-1-5-21-1-2-3-1001"
+        valid_dir = {
+            "path": "C:\\Test\\voting",
+            "isDir": True,
+            "currentProcessIdentity": "HOST\\forma",
+            "currentOperatorSid": sid,
+            "ownerSid": sid,
+            "ownerMatchesOperator": True,
+            "fileAttributes": ["DIRECTORY"],
+            "canOpenForRead": True,
+            "canInspectSecurityDescriptor": True,
+            "aclInheritanceProtected": True,
+            "aces": [{
+                "type": "ALLOW",
+                "sid": sid,
+                "mask": "0x1f01ff",
+                "flags": ["OBJECT_INHERIT", "CONTAINER_INHERIT"],
+                "isInherited": False,
+            }],
+        }
+        valid_file = {
+            "path": "C:\\Test\\voting\\server.toml",
+            "isDir": False,
+            "currentProcessIdentity": "HOST\\forma",
+            "currentOperatorSid": sid,
+            "ownerSid": sid,
+            "ownerMatchesOperator": True,
+            "fileAttributes": ["ARCHIVE"],
+            "canOpenForRead": True,
+            "canInspectSecurityDescriptor": True,
+            "aclInheritanceProtected": True,
+            "aces": [{
+                "type": "ALLOW",
+                "sid": sid,
+                "mask": "0x1f01ff",
+                "flags": [],
+                "isInherited": False,
+            }],
+        }
+        self.assertEqual(vf.evaluate_windows_acl_diagnostics(valid_dir), [])
+        self.assertEqual(vf.evaluate_windows_acl_diagnostics(valid_file), [])
+
+        # Empty protected DACL on server.toml (the icacls /T failure mode) must be flagged.
+        empty_file = copy.deepcopy(valid_file)
+        empty_file["aces"] = []
+        empty_file["canOpenForRead"] = False
+        empty_file["readError"] = "winerror=5: Access is denied"
+        errs = vf.evaluate_windows_acl_diagnostics(empty_file)
+        self.assertTrue(any("cannot open for read" in e for e in errs))
+        self.assertTrue(any("zero ACEs" in e for e in errs))
+
+        # Directory-only inheritance flags on a regular file must be flagged.
+        bad_flags_file = copy.deepcopy(valid_file)
+        bad_flags_file["aces"][0]["flags"] = ["OBJECT_INHERIT", "CONTAINER_INHERIT"]
+        self.assertTrue(any("directory-only inheritance flags" in e for e in vf.evaluate_windows_acl_diagnostics(bad_flags_file)))
+
+        # Unrelated account SID (e.g. Everyone S-1-1-0 or Users S-1-5-32-545) must be flagged.
+        foreign_sid = copy.deepcopy(valid_file)
+        foreign_sid["aces"].append({
+            "type": "ALLOW",
+            "sid": "S-1-5-32-545",
+            "mask": "0x1f01ff",
+            "flags": [],
+            "isInherited": False,
+        })
+        self.assertTrue(any("non-operator SID" in e for e in vf.evaluate_windows_acl_diagnostics(foreign_sid)))
 
     def test_cli_verify_all_and_deterministic_package(self):
         cli_env = os.environ.get("FORMA_CLI")

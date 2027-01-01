@@ -84,7 +84,20 @@ function Assert-SafeProfileDir([string]$Target, [string]$Source) {
 
 function Write-Utf8Lf([string]$PathValue, [string]$Content) {
     $lf = $Content.Replace("`r`n", "`n").Replace("`r", "`n")
-    [System.IO.File]::WriteAllText($PathValue, $lf, $Utf8NoBom)
+    $parent = Split-Path -Parent $PathValue
+    if (-not [string]::IsNullOrWhiteSpace($parent) -and -not (Test-Path -LiteralPath $parent)) {
+        [System.IO.Directory]::CreateDirectory($parent) | Out-Null
+    }
+    $tmp = Join-Path $parent (".forma-tmp-" + [guid]::NewGuid().ToString("N"))
+    try {
+        [System.IO.File]::WriteAllText($tmp, $lf, $Utf8NoBom)
+        Move-Item -LiteralPath $tmp -Destination $PathValue -Force
+    } catch {
+        if (Test-Path -LiteralPath $tmp) {
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        }
+        throw
+    }
 }
 
 function Get-Sha256([string]$PathValue) {
@@ -92,14 +105,167 @@ function Get-Sha256([string]$PathValue) {
 }
 
 function Set-PrivateAcl([string]$DirPath) {
-    $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    & icacls $DirPath /inheritance:r /grant:r "*${sid}:(OI)(CI)F" /T /Q | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to apply owner-only ACLs to '$DirPath' (icacls exit $LASTEXITCODE)"
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    $sid = $identity.User
+
+    $dirRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+        $sid,
+        [System.Security.AccessControl.FileSystemRights]::FullControl,
+        ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit),
+        [System.Security.AccessControl.PropagationFlags]::None,
+        [System.Security.AccessControl.AccessControlType]::Allow
+    )
+    $fileRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+        $sid,
+        [System.Security.AccessControl.FileSystemRights]::FullControl,
+        [System.Security.AccessControl.InheritanceFlags]::None,
+        [System.Security.AccessControl.PropagationFlags]::None,
+        [System.Security.AccessControl.AccessControlType]::Allow
+    )
+
+    # Apply protected operator-only ACLs top-down to directories first,
+    # then explicit non-inheriting FullControl ACLs to regular files.
+    $dirs = @((Get-Item -LiteralPath $DirPath -Force)) + @(Get-ChildItem -LiteralPath $DirPath -Directory -Recurse -Force | Sort-Object { $_.FullName.Length })
+    foreach ($d in $dirs) {
+        $acl = New-Object System.Security.AccessControl.DirectorySecurity
+        $acl.SetAccessRuleProtection($true, $false)
+        $acl.AddAccessRule($dirRule)
+        Set-Acl -LiteralPath $d.FullName -AclObject $acl
+    }
+
+    $files = @(Get-ChildItem -LiteralPath $DirPath -File -Recurse -Force)
+    foreach ($f in $files) {
+        if ($f.IsReadOnly) {
+            $f.IsReadOnly = $false
+        }
+        $acl = New-Object System.Security.AccessControl.FileSecurity
+        $acl.SetAccessRuleProtection($true, $false)
+        $acl.AddAccessRule($fileRule)
+        Set-Acl -LiteralPath $f.FullName -AclObject $acl
+    }
+}
+
+function Get-PathAclDiagnostic([string]$PathValue, [System.Security.Principal.WindowsIdentity]$Identity) {
+    $expectedSid = $Identity.User.Value
+    $isDir = Test-Path -LiteralPath $PathValue -PathType Container
+    $attrs = ""
+    try { $attrs = [System.IO.File]::GetAttributes($PathValue).ToString() } catch { $attrs = "error: $($_.Exception.Message)" }
+
+    $canRead = $false
+    $readErr = $null
+    try {
+        if ($isDir) {
+            [void](Get-ChildItem -LiteralPath $PathValue -Force -ErrorAction Stop)
+        } else {
+            $stream = [System.IO.File]::OpenRead($PathValue)
+            try { [void]$stream.ReadByte() } finally { $stream.Dispose() }
+        }
+        $canRead = $true
+    } catch {
+        $readErr = $_.Exception.Message
+    }
+
+    $canInspectSd = $false
+    $sdErr = $null
+    $ownerSid = $null
+    $protected = $null
+    $aces = @()
+    try {
+        $acl = Get-Acl -LiteralPath $PathValue -ErrorAction Stop
+        $canInspectSd = $true
+        $ownerSid = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        $protected = $acl.AreAccessRulesProtected
+        foreach ($r in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
+            $aces += [ordered]@{
+                type        = $r.AccessControlType.ToString()
+                sid         = $r.IdentityReference.Value
+                rights      = $r.FileSystemRights.ToString()
+                inheritance = $r.InheritanceFlags.ToString()
+                propagation = $r.PropagationFlags.ToString()
+                isInherited = [bool]$r.IsInherited
+            }
+        }
+    } catch {
+        $sdErr = $_.Exception.Message
+    }
+
+    return [ordered]@{
+        path                         = $PathValue
+        isDir                        = $isDir
+        currentProcessIdentity       = $Identity.Name
+        currentOperatorSid           = $expectedSid
+        ownerSid                     = $ownerSid
+        ownerMatchesOperator         = ($ownerSid -eq $expectedSid)
+        fileAttributes               = $attrs
+        aclInheritanceProtected      = $protected
+        aces                         = $aces
+        canOpenForRead               = $canRead
+        readError                    = $readErr
+        canInspectSecurityDescriptor = $canInspectSd
+        securityDescriptorError      = $sdErr
+    }
+}
+
+function Assert-PrivateProfileAcl([string]$DirPath) {
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    $expectedSid = $identity.User.Value
+    $targets = New-Object System.Collections.Generic.List[string]
+    $targets.Add($DirPath)
+    $targets.Add((Join-Path $DirPath "server.toml"))
+    $targets.Add((Join-Path $DirPath "experience"))
+    $lockPath = Join-Path (Join-Path $DirPath "experience") "forma.lock"
+    if (Test-Path -LiteralPath $lockPath) { $targets.Add($lockPath) }
+    $opDir = Join-Path $DirPath "operator"
+    $targets.Add($opDir)
+    if (Test-Path -LiteralPath $opDir) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $opDir -File -Recurse | Sort-Object FullName)) {
+            $targets.Add($f.FullName)
+        }
+    }
+
+    $failures = @()
+    foreach ($t in $targets) {
+        $diag = Get-PathAclDiagnostic -PathValue $t -Identity $identity
+        $problems = @()
+        if (-not $diag.canOpenForRead) { $problems += "cannot open for read: $($diag.readError)" }
+        if (-not $diag.canInspectSecurityDescriptor) { $problems += "cannot inspect security descriptor: $($diag.securityDescriptorError)" }
+        else {
+            if (-not $diag.ownerMatchesOperator) { $problems += "owner SID $($diag.ownerSid) != operator SID $expectedSid" }
+            if ($diag.aclInheritanceProtected -ne $true) { $problems += "DACL inheritance is not protected" }
+            $aceList = @($diag.aces)
+            if ($aceList.Count -eq 0) { $problems += "DACL has zero ACEs" }
+            foreach ($a in $aceList) {
+                if ($a.type -ne "Allow") { $problems += "unexpected ACE type $($a.type)" }
+                if ($a.sid -ne $expectedSid) { $problems += "unexpected non-operator SID $($a.sid)" }
+                if ($a.rights -notmatch "FullControl") { $problems += "ACE missing FullControl: $($a.rights)" }
+                if ($diag.isDir) {
+                    if ($a.inheritance -notmatch "ContainerInherit" -or $a.inheritance -notmatch "ObjectInherit") {
+                        $problems += "directory ACE missing ContainerInherit/ObjectInherit: $($a.inheritance)"
+                    }
+                } else {
+                    if ($a.inheritance -ne "None") {
+                        $problems += "regular file ACE has directory inheritance flags: $($a.inheritance)"
+                    }
+                }
+            }
+        }
+        if ($problems.Count -gt 0) {
+            $failures += [ordered]@{
+                path             = $t
+                failingOperation = "Assert-PrivateProfileAcl"
+                problems         = $problems
+                diagnostics      = $diag
+            }
+        }
+    }
+    if ($failures.Count -gt 0) {
+        $report = $failures | ConvertTo-Json -Depth 8
+        throw "Windows profile ACL pre-check failed before forma server validate:`n$report"
     }
 }
 
 function Invoke-ServerValidate([string]$DirPath) {
+    Assert-PrivateProfileAcl $DirPath
     Push-Location -LiteralPath $DirPath
     try {
         $raw = & $Cli --offline server validate --json
@@ -107,7 +273,12 @@ function Invoke-ServerValidate([string]$DirPath) {
         $parsed = $null
         try { $parsed = ($raw -join "`n") | ConvertFrom-Json } catch { $parsed = $null }
         if ($code -ne 0 -or $null -eq $parsed -or -not $parsed.ok -or -not $parsed.valid) {
-            throw "forma server validate failed (exit $code): $($raw -join ' ')"
+            $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+            $diagJson = @(
+                (Get-PathAclDiagnostic -PathValue $DirPath -Identity $identity),
+                (Get-PathAclDiagnostic -PathValue (Join-Path $DirPath "server.toml") -Identity $identity)
+            ) | ConvertTo-Json -Depth 8
+            throw "forma server validate failed (exit $code): $($raw -join ' ')`nACL diagnostics:`n$diagJson"
         }
     } finally { Pop-Location }
 }
@@ -198,11 +369,14 @@ switch ($Action) {
         Write-Utf8Lf $accPath $json
         Seal-ServerToml $FullProfile
         Set-PrivateAcl $FullProfile
+        Invoke-ServerValidate $FullProfile
         Write-Host "Revoked admin overrides in access.json and re-sealed server.toml." -ForegroundColor Yellow
     }
 
     "seal" {
         Seal-ServerToml $FullProfile
+        Set-PrivateAcl $FullProfile
+        Invoke-ServerValidate $FullProfile
         Write-Host "Re-sealed $FullProfile\server.toml." -ForegroundColor Green
     }
 

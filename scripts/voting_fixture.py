@@ -105,7 +105,20 @@ def sha256_file(path: Path) -> str:
 
 def write_lf(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(text.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8"))
+    payload = text.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def resolve_cli(cli_arg: str) -> str:
@@ -140,7 +153,8 @@ def run_cli(cli: str, cwd: Path, *args: str, env_override: dict = None, expect_o
     return proc
 
 
-def current_windows_sid() -> str:
+def current_windows_identity() -> tuple:
+    """Return (account_name, sid) for the current Windows process via whoami."""
     proc = subprocess.run(
         ["whoami", "/user", "/fo", "csv", "/nh"],
         capture_output=True,
@@ -150,7 +164,409 @@ def current_windows_sid() -> str:
     rows = [row for row in csv.reader(proc.stdout.splitlines()) if len(row) >= 2]
     if not rows or not rows[0][1].strip().startswith("S-1-"):
         raise RuntimeError(f"Could not resolve current Windows user SID from whoami: {proc.stdout!r}")
-    return rows[0][1].strip()
+    return rows[0][0].strip(), rows[0][1].strip()
+
+
+def current_windows_sid() -> str:
+    return current_windows_identity()[1]
+
+
+def build_windows_private_sddl(sid: str, *, is_dir: bool) -> str:
+    """Build exact protected operator-only SDDL matching Forma CLI's platform::private checks.
+
+    Directories receive ContainerInherit + ObjectInherit (OICI) FullControl (FA).
+    Regular files receive explicit FullControl (FA) with NO inheritance flags so
+    files never get directory-only inheritance flags or empty protected DACLs.
+    """
+    if not sid or not sid.startswith("S-1-"):
+        raise ValueError(f"Invalid Windows SID: {sid!r}")
+    if is_dir:
+        return f"D:P(A;OICI;FA;;;{sid})"
+    return f"D:P(A;;FA;;;{sid})"
+
+
+def _clear_windows_readonly_attr(path: Path) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    FILE_ATTRIBUTE_READONLY = 0x1
+    INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetFileAttributesW.argtypes = [wintypes.LPCWSTR]
+    kernel32.GetFileAttributesW.restype = wintypes.DWORD
+    kernel32.SetFileAttributesW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
+    kernel32.SetFileAttributesW.restype = wintypes.BOOL
+
+    attrs = kernel32.GetFileAttributesW(str(path))
+    if attrs == INVALID_FILE_ATTRIBUTES:
+        err = ctypes.get_last_error()
+        raise OSError(err, f"GetFileAttributesW failed (win32 error {err})", str(path))
+    if attrs & FILE_ATTRIBUTE_READONLY:
+        if not kernel32.SetFileAttributesW(str(path), attrs & ~FILE_ATTRIBUTE_READONLY):
+            err = ctypes.get_last_error()
+            raise OSError(err, f"SetFileAttributesW failed clearing READONLY (win32 error {err})", str(path))
+
+
+def _apply_windows_private_acl(path: Path, sddl: str) -> None:
+    """Atomically replace a file or directory DACL using Win32 SetNamedSecurityInfoW."""
+    import ctypes
+    from ctypes import wintypes
+
+    SDDL_REVISION_1 = 1
+    SE_FILE_OBJECT = 1
+    DACL_SECURITY_INFORMATION = 0x00000004
+    PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.ULONG),
+    ]
+    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
+
+    advapi32.GetSecurityDescriptorDacl.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.BOOL),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.BOOL),
+    ]
+    advapi32.GetSecurityDescriptorDacl.restype = wintypes.BOOL
+
+    advapi32.SetNamedSecurityInfoW.argtypes = [
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    advapi32.SetNamedSecurityInfoW.restype = wintypes.DWORD
+
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+
+    sd = ctypes.c_void_p()
+    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        sddl, SDDL_REVISION_1, ctypes.byref(sd), None
+    ):
+        err = ctypes.get_last_error()
+        raise OSError(err, f"ConvertStringSecurityDescriptorToSecurityDescriptorW failed ({err}) for {sddl}", str(path))
+    try:
+        dacl_present = wintypes.BOOL()
+        dacl_defaulted = wintypes.BOOL()
+        dacl = ctypes.c_void_p()
+        if (
+            not advapi32.GetSecurityDescriptorDacl(
+                sd, ctypes.byref(dacl_present), ctypes.byref(dacl), ctypes.byref(dacl_defaulted)
+            )
+            or not dacl_present.value
+            or not dacl.value
+        ):
+            err = ctypes.get_last_error()
+            raise OSError(err, f"GetSecurityDescriptorDacl failed ({err}) for {sddl}", str(path))
+
+        status = advapi32.SetNamedSecurityInfoW(
+            str(path),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            dacl,
+            None,
+        )
+        if status != 0:
+            raise OSError(status, f"SetNamedSecurityInfoW failed (win32 error {status}) for {sddl}", str(path))
+    finally:
+        if sd.value:
+            kernel32.LocalFree(sd)
+
+
+def _decode_windows_attributes(attrs: int) -> list:
+    mapping = (
+        (0x1, "READONLY"),
+        (0x2, "HIDDEN"),
+        (0x4, "SYSTEM"),
+        (0x10, "DIRECTORY"),
+        (0x20, "ARCHIVE"),
+        (0x80, "NORMAL"),
+        (0x400, "REPARSE_POINT"),
+    )
+    return [name for bit, name in mapping if attrs & bit]
+
+
+def _decode_ace_flags(flags: int) -> list:
+    mapping = (
+        (0x01, "OBJECT_INHERIT"),
+        (0x02, "CONTAINER_INHERIT"),
+        (0x04, "NO_PROPAGATE_INHERIT"),
+        (0x08, "INHERIT_ONLY"),
+        (0x10, "INHERITED"),
+    )
+    return [name for bit, name in mapping if flags & bit]
+
+
+def inspect_windows_acl(path: Path, *, expected_sid: str, current_identity: str) -> dict:
+    """Inspect a Windows file/directory security descriptor and read accessibility without printing contents."""
+    import ctypes
+    from ctypes import wintypes
+
+    SE_FILE_OBJECT = 1
+    OWNER_SECURITY_INFORMATION = 0x00000001
+    DACL_SECURITY_INFORMATION = 0x00000004
+    SE_DACL_PROTECTED = 0x1000
+    ACL_SIZE_INFORMATION = 2
+    INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
+
+    class ACL_SIZE_INFO(ctypes.Structure):
+        _fields_ = [
+            ("AceCount", wintypes.DWORD),
+            ("AclBytesInUse", wintypes.DWORD),
+            ("AclBytesFree", wintypes.DWORD),
+        ]
+
+    class ACE_HEADER(ctypes.Structure):
+        _fields_ = [
+            ("AceType", ctypes.c_ubyte),
+            ("AceFlags", ctypes.c_ubyte),
+            ("AceSize", wintypes.WORD),
+        ]
+
+    class ACCESS_ACE(ctypes.Structure):
+        _fields_ = [
+            ("Header", ACE_HEADER),
+            ("Mask", wintypes.DWORD),
+            ("SidStart", wintypes.DWORD),
+        ]
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    kernel32.GetFileAttributesW.argtypes = [wintypes.LPCWSTR]
+    kernel32.GetFileAttributesW.restype = wintypes.DWORD
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+
+    advapi32.GetNamedSecurityInfoW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+
+    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+
+    advapi32.GetSecurityDescriptorControl.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.WORD),
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.GetSecurityDescriptorControl.restype = wintypes.BOOL
+
+    advapi32.GetAclInformation.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD]
+    advapi32.GetAclInformation.restype = wintypes.BOOL
+
+    advapi32.GetAce.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+    advapi32.GetAce.restype = wintypes.BOOL
+
+    def sid_ptr_to_str(sid_ptr: int) -> str:
+        raw_str = ctypes.c_void_p()
+        if not sid_ptr or not advapi32.ConvertSidToStringSidW(sid_ptr, ctypes.byref(raw_str)):
+            return "<unresolved-sid>"
+        try:
+            return ctypes.wstring_at(raw_str.value)
+        finally:
+            if raw_str.value:
+                kernel32.LocalFree(raw_str)
+
+    info = {
+        "path": str(path),
+        "isDir": path.is_dir(),
+        "currentProcessIdentity": current_identity,
+        "currentOperatorSid": expected_sid,
+        "fileAttributes": [],
+        "fileAttributesRaw": None,
+        "canOpenForRead": False,
+        "readError": None,
+        "canInspectSecurityDescriptor": False,
+        "securityDescriptorError": None,
+        "ownerSid": None,
+        "ownerMatchesOperator": False,
+        "aclInheritanceProtected": None,
+        "aces": [],
+    }
+
+    attrs = kernel32.GetFileAttributesW(str(path))
+    if attrs != INVALID_FILE_ATTRIBUTES:
+        info["fileAttributesRaw"] = hex(attrs)
+        info["fileAttributes"] = _decode_windows_attributes(attrs)
+    else:
+        info["fileAttributesRaw"] = f"error:{ctypes.get_last_error()}"
+
+    try:
+        if path.is_dir():
+            os.listdir(path)
+        else:
+            with open(path, "rb") as fh:
+                fh.read(1)
+        info["canOpenForRead"] = True
+    except OSError as exc:
+        info["readError"] = f"winerror={getattr(exc, 'winerror', None)} errno={exc.errno}: {exc.strerror}"
+
+    owner = ctypes.c_void_p()
+    dacl = ctypes.c_void_p()
+    sd = ctypes.c_void_p()
+    status = advapi32.GetNamedSecurityInfoW(
+        str(path),
+        SE_FILE_OBJECT,
+        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+        ctypes.byref(owner),
+        None,
+        ctypes.byref(dacl),
+        None,
+        ctypes.byref(sd),
+    )
+    if status != 0:
+        info["securityDescriptorError"] = f"GetNamedSecurityInfoW failed with win32 error {status}"
+        return info
+
+    try:
+        info["canInspectSecurityDescriptor"] = True
+        owner_sid = sid_ptr_to_str(owner.value)
+        info["ownerSid"] = owner_sid
+        info["ownerMatchesOperator"] = owner_sid == expected_sid
+
+        control = wintypes.WORD()
+        revision = wintypes.DWORD()
+        if advapi32.GetSecurityDescriptorControl(sd, ctypes.byref(control), ctypes.byref(revision)):
+            info["aclInheritanceProtected"] = bool(control.value & SE_DACL_PROTECTED)
+
+        if dacl.value:
+            size_info = ACL_SIZE_INFO()
+            if advapi32.GetAclInformation(dacl, ctypes.byref(size_info), ctypes.sizeof(size_info), ACL_SIZE_INFORMATION):
+                for idx in range(size_info.AceCount):
+                    ace_ptr = ctypes.c_void_p()
+                    if not advapi32.GetAce(dacl, idx, ctypes.byref(ace_ptr)):
+                        continue
+                    ace = ctypes.cast(ace_ptr, ctypes.POINTER(ACCESS_ACE)).contents
+                    sid_addr = ace_ptr.value + ACCESS_ACE.SidStart.offset
+                    ace_type = {0: "ALLOW", 1: "DENY"}.get(ace.Header.AceType, f"TYPE_{ace.Header.AceType}")
+                    flags_list = _decode_ace_flags(ace.Header.AceFlags)
+                    info["aces"].append({
+                        "type": ace_type,
+                        "sid": sid_ptr_to_str(sid_addr),
+                        "mask": hex(ace.Mask),
+                        "flags": flags_list,
+                        "isInherited": "INHERITED" in flags_list,
+                    })
+    finally:
+        if sd.value:
+            kernel32.LocalFree(sd)
+
+    return info
+
+
+def evaluate_windows_acl_diagnostics(report: dict) -> list:
+    """Validate an inspect_windows_acl report against Forma CLI's private-profile rules."""
+    FILE_ALL_ACCESS = 0x001F01FF
+    errors = []
+    if not report.get("canOpenForRead"):
+        errors.append(f"cannot open for read ({report.get('readError')})")
+    if not report.get("canInspectSecurityDescriptor"):
+        errors.append(f"cannot inspect security descriptor ({report.get('securityDescriptorError')})")
+        return errors
+    if not report.get("ownerMatchesOperator"):
+        errors.append(f"owner SID {report.get('ownerSid')} != operator SID {report.get('currentOperatorSid')}")
+    if report.get("aclInheritanceProtected") is not True:
+        errors.append("DACL inheritance is not protected")
+    if "REPARSE_POINT" in report.get("fileAttributes", []):
+        errors.append("unexpected Windows reparse point attribute")
+
+    aces = report.get("aces", [])
+    if not aces:
+        errors.append("DACL has zero ACEs (empty protected DACL causes Access Denied)")
+        return errors
+
+    expected_sid = report.get("currentOperatorSid")
+    operator_effective_full = False
+    for ace in aces:
+        ace_type = ace.get("type")
+        ace_sid = ace.get("sid")
+        flags = set(ace.get("flags", []))
+        mask = int(ace.get("mask", "0x0"), 16)
+        if ace_type != "ALLOW":
+            errors.append(f"unexpected non-ALLOW ACE: {ace}")
+            continue
+        if ace_sid != expected_sid:
+            errors.append(f"unexpected non-operator SID in DACL: {ace_sid}")
+            continue
+        if "INHERIT_ONLY" in flags:
+            errors.append(f"inappropriate INHERIT_ONLY flag on ACE: {ace}")
+            continue
+        if report.get("isDir"):
+            if not ({"OBJECT_INHERIT", "CONTAINER_INHERIT"} <= flags):
+                errors.append(f"directory ACE missing OBJECT_INHERIT/CONTAINER_INHERIT flags: {ace}")
+        else:
+            if flags & {"OBJECT_INHERIT", "CONTAINER_INHERIT", "NO_PROPAGATE_INHERIT"}:
+                errors.append(f"regular file ACE has directory-only inheritance flags: {ace}")
+        if (mask & FILE_ALL_ACCESS) == FILE_ALL_ACCESS:
+            operator_effective_full = True
+
+    if not operator_effective_full:
+        errors.append("operator SID lacks effective FullControl (0x1f01ff)")
+    return errors
+
+
+def verify_windows_profile_permissions(profile_dir: Path) -> list:
+    """Inspect and assert effective Windows ACLs across the profile before `forma server validate`."""
+    if os.name != "nt":
+        return []
+    identity, sid = current_windows_identity()
+    targets = [
+        profile_dir,
+        profile_dir / "server.toml",
+        profile_dir / "experience",
+        profile_dir / "operator",
+    ]
+    lock_file = profile_dir / "experience" / "forma.lock"
+    if lock_file.exists():
+        targets.append(lock_file)
+    op_dir = profile_dir / "operator"
+    if op_dir.is_dir():
+        for nested in sorted(op_dir.rglob("*")):
+            if nested.is_file():
+                targets.append(nested)
+
+    reports = []
+    failures = []
+    for target in targets:
+        rep = inspect_windows_acl(target, expected_sid=sid, current_identity=identity)
+        reports.append(rep)
+        problems = evaluate_windows_acl_diagnostics(rep)
+        if problems:
+            failures.append({
+                "path": str(target),
+                "failingOperation": "verify_windows_profile_permissions",
+                "problems": problems,
+                "diagnostics": rep,
+            })
+    if failures:
+        raise RuntimeError(
+            "Windows profile permission pre-check failed before `forma server validate`:\n"
+            + json.dumps(failures, indent=2)
+        )
+    return reports
 
 
 def enforce_private_permissions(profile_dir: Path) -> None:
@@ -164,16 +580,24 @@ def enforce_private_permissions(profile_dir: Path) -> None:
                 os.chmod(p, 0o600)
     elif os.name == "nt":
         sid = current_windows_sid()
-        proc = subprocess.run(
-            ["icacls", str(profile_dir), "/inheritance:r", "/grant:r", f"*{sid}:(OI)(CI)F", "/T", "/Q"],
-            capture_output=True,
-            text=True,
+        dir_sddl = build_windows_private_sddl(sid, is_dir=True)
+        file_sddl = build_windows_private_sddl(sid, is_dir=False)
+
+        # Apply protected directory ACLs top-down first so traversal and inheritance stay valid.
+        all_paths = list(profile_dir.rglob("*"))
+        dirs = [profile_dir] + sorted(
+            (p for p in all_paths if p.is_dir()),
+            key=lambda p: len(p.parts),
         )
-        if proc.returncode != 0:
-            raise RuntimeError(
-                f"Failed to apply owner-only ACLs to {profile_dir} (icacls exit {proc.returncode}):\n"
-                f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
-            )
+        files = sorted(
+            (p for p in all_paths if p.is_file()),
+            key=lambda p: p.as_posix(),
+        )
+        for d in dirs:
+            _apply_windows_private_acl(d, dir_sddl)
+        for f in files:
+            _clear_windows_readonly_attr(f)
+            _apply_windows_private_acl(f, file_sddl)
 
 
 def assert_server_validate_rejection(
@@ -717,13 +1141,43 @@ def cmd_verify_all(args: argparse.Namespace) -> None:
         if f'lockSha256 = "{sha256_bytes(lock_bytes)}"' not in src_server_toml:
             raise RuntimeError("fixtures/voting/server.toml lockSha256 is out of date with demo.voting")
 
-        # Verify CLI `server validate --json` on private profile
+        # Verify CLI `server validate --json` on private profile (plus idempotent re-application,
+        # readability of server.toml + nested operator config, atomic replacement, and spaces in path).
         enforce_private_permissions(prof_dir)
-        srv_val = json.loads(run_cli(cli_path, prof_dir, "server", "validate", "--json", env_override=env).stdout)
+        enforce_private_permissions(prof_dir)
+        verify_windows_profile_permissions(prof_dir)
+        assert (prof_dir / "server.toml").read_text(encoding="utf-8").startswith("schema = 1")
+        assert json.loads((prof_dir / "operator" / "config" / "demo.voting" / "server.json").read_text(encoding="utf-8"))["version"] == 1
+        # Exercise atomic replacement + reseal + ACL re-enforcement on server.toml.
+        write_lf(prof_dir / "server.toml", (prof_dir / "server.toml").read_text(encoding="utf-8"))
+        seal_server_toml(prof_dir)
+        enforce_private_permissions(prof_dir)
+        verify_windows_profile_permissions(prof_dir)
+
+        try:
+            srv_val = json.loads(run_cli(cli_path, prof_dir, "server", "validate", "--json", env_override=env).stdout)
+        except Exception as exc:
+            if os.name == "nt":
+                ident, sid = current_windows_identity()
+                diag = [
+                    inspect_windows_acl(prof_dir, expected_sid=sid, current_identity=ident),
+                    inspect_windows_acl(prof_dir / "server.toml", expected_sid=sid, current_identity=ident),
+                ]
+                raise RuntimeError(f"{exc}\nWindows ACL diagnostics:\n{json.dumps(diag, indent=2)}") from exc
+            raise
         if not srv_val.get("ok") or not srv_val.get("valid"):
             raise RuntimeError(f"CLI server validate failed: {srv_val}")
         assert srv_val.get("fingerprint") == SDK_FINGERPRINT
         assert srv_val.get("order") == ["demo.voting"]
+
+        # Verify copied profile inside a directory path containing spaces validates cleanly.
+        spaced_prof = tmp_root / "Voting Profile With Spaces" / "voting"
+        shutil.copytree(prof_dir, spaced_prof)
+        enforce_private_permissions(spaced_prof)
+        verify_windows_profile_permissions(spaced_prof)
+        spaced_val = json.loads(run_cli(cli_path, spaced_prof, "server", "validate", "--json", env_override=env).stdout)
+        if not spaced_val.get("ok") or not spaced_val.get("valid"):
+            raise RuntimeError(f"Spaced profile CLI server validate failed: {spaced_val}")
 
         # 3. Relocated experience passes install --frozen
         reloc_exp = tmp_root / "Relocated Voting Experience"
@@ -740,11 +1194,13 @@ def cmd_verify_all(args: argparse.Namespace) -> None:
         shutil.copytree(prof_dir, bad_net_prof)
         write_lf(bad_net_prof / "operator" / "network.json", '{"schema":1,"routes":{}}\n')
         enforce_private_permissions(bad_net_prof)
+        verify_windows_profile_permissions(bad_net_prof)
         bad_net_res = run_cli(cli_path, bad_net_prof, "server", "validate", "--json", env_override=env, expect_ok=False)
         assert_server_validate_rejection(
             bad_net_res.stdout,
             expected_code="invalid_profile",
             required_substrings=("operator/network.json", "digest"),
+            forbidden_substrings=("without elevation", "restrict profile folder", "operator acl", "operator sid", "access is denied", "os error 5"),
             label="tampered operator/network.json digest check",
         )
 
@@ -755,12 +1211,13 @@ def cmd_verify_all(args: argparse.Namespace) -> None:
         write_lf(bad_route_prof / "operator" / "network.json", json.dumps(bad_route_doc, indent=2) + "\n")
         seal_server_toml(bad_route_prof)
         enforce_private_permissions(bad_route_prof)
+        verify_windows_profile_permissions(bad_route_prof)
         bad_route_res = run_cli(cli_path, bad_route_prof, "server", "validate", "--json", env_override=env, expect_ok=False)
         assert_server_validate_rejection(
             bad_route_res.stdout,
             expected_code="invalid_profile",
             required_substrings=("operator/network.json", "vote.cast"),
-            forbidden_substrings=("without elevation", "restrict profile folder", "operator acl", "operator sid", "digest"),
+            forbidden_substrings=("without elevation", "restrict profile folder", "operator acl", "operator sid", "digest", "access is denied", "os error 5"),
             label="invalid sealed operator/network.json route check",
         )
 

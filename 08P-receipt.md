@@ -242,3 +242,62 @@ Use the portable bundle `dist/forma-voting-test-1.0.0.zip` (or GitHub Actions ar
 | Native Windows non-elevated `verify-windows` execution (`ci_windows_standard_user.ps1` + `icacls` + `shop-test.ps1`) | `BLOCKED` (locally on macOS) / `PENDING` (GitHub Actions) | Cannot execute Windows `New-LocalUser`/`icacls`/`pwsh` natively on macOS; ready to run once committed and pushed to GitHub Actions |
 | GitHub Actions `verify-linux` + `verify-windows` run on corrected commit | `PENDING` | Changes are uncommitted locally per instructions |
 | Real Unreal Engine packaged dedicated server + 2-client Windows multiplayer run | `PENDING` | Simulated Lua tests do not substitute for real Unreal execution; use `forma-voting-test-1.0.0` bundle and `WINDOWS_RUNBOOK.md` |
+
+---
+
+## 08P Windows ACL Correction — Private Profile File Permissions
+
+- **Original failed commit:** `97e51f683ac125375ec72c0fb8d4168946988035`
+- **Original failed GitHub Actions run:** `https://github.com/FormaGame/packs/actions/runs/53111425450` (Linux job passed; Windows job `164466030079` failed at `forma --offline server validate --json`)
+- **Observed Windows error:** `{"code":"invalid_profile","error":"invalid_profile: protect server.toml: Access is denied. (os error 5)","ok":false,"schema":1}`
+- **Pinned baseline (unchanged):** SDK `bb54f37f85ad1ab985b7a8fd54aa7c9be1928ed6`, canonical fingerprint `988ffbcdd1e26da08e65daed478978c9e800847100c18da7ac03aed13e4504ac`, CLI `9a7d51006c9116cee258798aea216a5222f86106`
+
+### Root Cause
+
+Both `scripts/voting_fixture.py` (`enforce_private_permissions`) and `scripts/voting-server-setup.ps1` (`Set-PrivateAcl`) ran `icacls <profile> /inheritance:r /grant:r "*SID:(OI)(CI)F" /T /Q`.
+
+Tracing `FormaGame/cli`'s `src/server/profile.rs` and `src/server/platform.rs` against the Windows CI log showed:
+1. `Profile::open_private(&root)` (`platform::private` on `voting/`) **passed**.
+2. `Profile::validate_inner()` (`platform::private` on `experience/` and `operator/`, plus `NamedTempFile::new_in(&self.root)`) **passed**.
+3. `protected(&config)` on `server.toml` (`regular(&config)` -> `File::open(path)` followed by `platform::private(path)`) **failed with `Access is denied. (os error 5)`**.
+
+Applying `/inheritance:r /grant:r "*SID:(OI)(CI)F" /T` recursively stripped inherited ACEs from regular files (like `server.toml`) while passing directory-only inheritance flags `(OI)(CI)` to non-directory objects, leaving regular files with a protected empty DACL (`Access Denied` even to the owner) while directories received valid `OICI` ACEs.
+
+### Permission Handling & Diagnostic Changes
+
+- **`scripts/voting_fixture.py`:**
+  - Replaced Windows `icacls /T` with explicit Win32 `advapi32.dll` (`ConvertStringSecurityDescriptorToSecurityDescriptorW` + `SetNamedSecurityInfoW` with `DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION`) applied atomically without transiently removing operator access:
+    - Directories (top-down): `D:P(A;OICI;FA;;;<SID>)` (matches `FormaGame/cli`'s `platform::create_private` SDDL).
+    - Regular files (after clearing any `READONLY` attribute): `D:P(A;;FA;;;<SID>)` (explicit FullControl, zero directory-only inheritance flags).
+  - Updated `write_lf()` to write via a sibling temp file + `os.replace()` for atomic replacement.
+  - Added `inspect_windows_acl()`, `evaluate_windows_acl_diagnostics()`, and `verify_windows_profile_permissions()` inspecting profile root, `server.toml`, `experience/`, `experience/forma.lock`, `operator/`, and all nested `operator/` config files before `forma server validate` (reporting process identity, operator SID, owner SID, attributes, DACL protection, explicit/inherited ACEs, read probe, and security descriptor probe on failure — never credentials or file contents).
+  - Extended `cmd_verify_all` with idempotent ACL re-application, post-ACL readability checks (`server.toml` and `operator/config/demo.voting/server.json`), atomic `server.toml` replacement + re-seal, copied profile validation in a path containing spaces (`Voting Profile With Spaces/voting`), and explicit rejection of `Access is denied` / `os error 5` in negative `server validate` assertions.
+- **`scripts/voting-server-setup.ps1`:**
+  - Replaced `icacls /T` with native `.NET` `System.Security.AccessControl` (`DirectorySecurity` with `ContainerInherit | ObjectInherit` top-down on directories, `FileSecurity` with `InheritanceFlags::None` and `IsReadOnly = $false` on regular files, committed atomically via `Set-Acl`).
+  - Made `Write-Utf8Lf` atomic (sibling temp file + `Move-Item -Force`).
+  - Added `Get-PathAclDiagnostic` and `Assert-PrivateProfileAcl` before `Invoke-ServerValidate`, and enforced `Set-PrivateAcl` + `Invoke-ServerValidate` on `setup`, `grant-admin`, `revoke-admin`, and `seal`.
+- **`scripts/ci_windows_standard_user.ps1`:**
+  - Expanded non-elevated Windows standard-user regression coverage to exercise fresh `setup`, reading `server.toml` and nested `operator/config/demo.voting/server.json`, atomic `server.toml` replacement, idempotent `seal` reapplication, `grant-admin`, `revoke-admin`, copying an existing profile into a path containing spaces (`voting space profile test\voting`), negative tampered `operator/network.json` rejection (verifying `digest` failure and rejecting `Access is denied`/`os error 5`), and owned `cleanup -RemoveProfileDir`.
+- **`tests/test_voting_fixture.py`:**
+  - Updated/added unit tests verifying distinct directory (`D:P(A;OICI;FA;;;SID)`) vs file (`D:P(A;;FA;;;SID)`) SDDLs and top-down application order, `evaluate_windows_acl_diagnostics()` detection of empty protected DACLs / directory-only flags on files / non-operator SIDs, rejection of `Access is denied` in negative `server validate` checks, and `System.Security.AccessControl` usage (zero `icacls`) in `voting-server-setup.ps1`.
+
+### Updated Voting Bundle SHA-256 Digests
+
+| Artifact / File | SHA-256 |
+| --- | --- |
+| `dist/forma-voting-test-1.0.0.zip` | `385b789c84901720fa505577538103986b4820b8da4508a4f7e4342cc57d9fb8` |
+| `dist/forma-voting-test-1.0.0/checksums.sha256` (28 files) | `aca9e19c0ef608ffa943a4bd1196769231792990c841dacf687b77eb786373e4` |
+| `dist/forma-voting-test-1.0.0/voting/server.toml` | `1dbebc92ae1d747e776de87fae7c7a9784923769345bff4b5bf0fb1692d6ce94` |
+| `dist/forma-voting-test-1.0.0/voting/experience/forma.lock` | `a25e175bff518730213dd1d449f9646160a272e5367014e33fb452c0becc3579` |
+
+### Local Verification vs Outstanding Windows CI
+
+| Check | Status | Notes |
+| --- | --- | --- |
+| `luac -p` + `lua tests/shop_behavior.lua` + `lua tests/voting_behavior.lua` (`Lua 5.4.9`) | `PASS` (local macOS) | All shop + voting 11-step + 16 lifecycle regressions passed, 0 orphans |
+| `FORMA_CLI=$CLI python3 -m unittest discover -s tests -v` | `PASS` (local macOS) | 20/20 passed (includes mocked Windows SDDL & ACL diagnostic regressions) |
+| `scripts/check.py`, `scripts/fixtures.py --check`, `shop_scenarios.py verify-all`, `voting_fixture.py verify-all` | `PASS` (local macOS) | All historical, shop, and voting checks + spaced-path & negative checks passed |
+| Double-build determinism (`forma-voting-test-1.0.0` & `forma-shop-test-1.0.0`), `checksums.sha256`, `forma-sdk/scripts/server.py profile`, `forma server validate` | `PASS` (local macOS) | Byte-identical directories & zips; packaged `voting/` validated cleanly |
+| `.github/workflows/check.yml` YAML & 5 `.ps1` pure-ASCII LF checks | `PASS` (local macOS) | Valid YAML; pure ASCII LF across all PowerShell scripts |
+| Real Windows `verify-windows` execution (Win32 `SetNamedSecurityInfoW`, `System.Security.AccessControl`, `ci_windows_standard_user.ps1`, `shop-test.ps1`, artifact upload) | `PENDING` (Windows GitHub Actions) | Cannot run Win32 NTFS ACL APIs on macOS; ready to execute on commit/push |
+| Real Windows Unreal Engine dedicated server + 2-client verification | `PENDING` (Windows Unreal) | Run with downloaded `forma-voting-test-1.0.0` artifact after CI succeeds |
