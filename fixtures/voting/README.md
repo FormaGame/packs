@@ -1,7 +1,7 @@
 # Forma Multiplayer Voting Experience (`demo.voting`)
 
 > **Local Framework 1.0.0 multiplayer test experience — also referenced by official recipe `recipes/forma.voting/`.**
-> Built strictly against Forma Framework `1.0.0` (09D canonical SDK fingerprint `9e61eba9e25d79c743fd0e36f8ee3e64a504a254502be7f50c47404893e93bb5`, SDK `428e49afaa91c4aca8e7aeafe2b2f513f767ea7c`, CLI 09B committed baseline `8075caae4b563fe430faa8125e1c69f4ba30e1fa` / pending 09E for 09D compatibility, Unreal 09C receipt baseline `0e25df4cab87d5205506eb9292004e5dfbb5f747`). Uses **only** bindings verified as implemented in `FormaGame/forma` `Docs/RuntimeCoverage.md`.
+> Built strictly against Forma Framework `1.0.0` (09D canonical SDK fingerprint `9e61eba9e25d79c743fd0e36f8ee3e64a504a254502be7f50c47404893e93bb5`, SDK `428e49afaa91c4aca8e7aeafe2b2f513f767ea7c`, CLI 09E `f28eb78fcfc94c678314f47421b70a1e26fc9919`, Unreal 09C receipt baseline `0e25df4cab87d5205506eb9292004e5dfbb5f747`). Uses **only** bindings verified as implemented in `FormaGame/forma` `Docs/RuntimeCoverage.md`.
 
 ## What This Resource Demonstrates
 

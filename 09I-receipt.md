@@ -176,3 +176,36 @@ python3 scripts/shop_scenarios.py package --cli "$CLI" --output dist/forma-shop-
 2. **Adopt Native CLI Recipe Provisioning (Once 09E Exposes It):** `scripts/recipes.py deploy` currently prepares 09D-compliant profiles and delegates final validation to `forma --offline server validate --json`. When 09E exposes native recipe installation/deployment subcommands, add an end-to-end integration test exercising the native CLI command directly against `recipes/index.json` and `recipes/forma.{base,empty,voting}/recipe.json`.
 3. **09G Manager UI Integration (`FormaGame/manager`):** Consume `recipes/index.json` and `recipes/forma.voting/settings/demo.voting.settings.json` in Manager's catalog and settings editor, verifying clean deployment and settings updates with reload vs. restart prompts.
 4. **Live Windows Unreal Execution:** Run `forma-recipes-1.0.0`, `forma-voting-test-1.0.0`, and `forma-shop-test-1.0.0` on Windows against the packaged Framework `1.0.0` dedicated server and clients using an explicit trusted CLI path.
+
+---
+
+## Addendum — 09E Committed CLI Pin & CI Resolution
+
+- **Resolved Blocker:** GitHub Actions run [`53259926653`](https://github.com/FormaGame/packs/actions/runs/53259926653) (`verify-linux` job `164936371694`, `verify-windows` job `164936371874`) on commit `a4a62b785b20eabbee83f9efeaf2617688956bac` failed closed during `forma --offline sdk install --path .sdk` (`Framework descriptor fingerprint mismatch`) because `FORMA_CLI_REF` still pinned the 09B CLI (`8075caae4b563fe430faa8125e1c69f4ba30e1fa`) while `FORMA_SDK_REF` pinned the 09D SDK (`428e49afaa91c4aca8e7aeafe2b2f513f767ea7c`).
+- **Updated Pinned Revisions:**
+  - `FormaGame/cli` (`FORMA_CLI_REF` / `CLI_COMMIT`): updated from `8075caae4b563fe430faa8125e1c69f4ba30e1fa` (09B) to **`f28eb78fcfc94c678314f47421b70a1e26fc9919`** (09E committed CLI, CI passing).
+  - `FormaGame/sdk` (`FORMA_SDK_REF` / `SDK_COMMIT`): preserved at **`428e49afaa91c4aca8e7aeafe2b2f513f767ea7c`** (09D).
+  - Canonical Framework `1.0.0` contract fingerprint: preserved at **`9e61eba9e25d79c743fd0e36f8ee3e64a504a254502be7f50c47404893e93bb5`** (no fallback or downgrade).
+- **Files Updated:**
+  - `.github/workflows/check.yml` (`FORMA_CLI_REF` and workflow comment)
+  - `scripts/tooling.py` (`CLI_COMMIT`)
+  - `tests/test_shop_scenarios.py` (assert pinned 09E CLI SHA and forbid 09B `8075caa`)
+  - `fixtures/shop/expected-messages.json`, `fixtures/voting/expected-messages.json` (`cliCommit`)
+  - `README.md`, `fixtures/shop/README.md`, `fixtures/voting/README.md` (active CLI pin docs)
+  - `09I-receipt.md` (this addendum; sections 1–8 preserved as historical evidence)
+- **Local Verification (Clean Committed 09E CLI `f28eb78` Built with `cargo build --locked --offline`):**
+  - `PASS`: `forma --version` (`forma 1.0.0`), `forma --offline doctor --json` (`fingerprint 9e61eba9e25d79c743fd0e36f8ee3e64a504a254502be7f50c47404893e93bb5`)
+  - `PASS`: `luac -p`, `lua tests/shop_behavior.lua` (9 scenarios, 0 orphans), `lua tests/voting_behavior.lua` (11-step + 16 lifecycle + atomic `State.BatchSet` + 09D settings, 0 orphans)
+  - `PASS`: `scripts/check.py --cli <09E-cli>` & `scripts/fixtures.py --cli <09E-cli> --check` (23 portable cases, zero diff vs `fixtures/expected.json`)
+  - `PASS`: `scripts/shop_scenarios.py verify-all --cli <09E-cli> --sdk <09D-sdk>` (offline SDK install + linked check + tamper rejection)
+  - `PASS`: `scripts/voting_fixture.py verify-all --cli <09E-cli> --sdk <09D-sdk>` (offline SDK install + split isolation + `server validate` + all 4 negative checks)
+  - `PASS`: `scripts/recipes.py verify-all --cli <09E-cli> --sdk <09D-sdk>` (all 3 recipes, 8 negative settings, clean + repeated + Unicode/spaced + custom override deployments)
+  - `PASS`: `FORMA_CLI=<09E-cli> FORMA_SDK=<09D-sdk> python3 -m unittest discover -s tests -v` (`24/24` passed)
+  - `PASS`: Double-build deterministic bundle verification (`diff -ru` + `cmp`) with committed 09E CLI `f28eb78`:
+    - `forma-shop-test-1.0.0.zip`: `00c260da9756c7b3a651c05ecb866d54fa4d23a059f6c0fc3cf37b4531ac85c1`
+    - `forma-voting-test-1.0.0.zip`: `1a845eb939a0c66d721be597188c555211986b6d75312308bdd6ad7a056516f5`
+    - `forma-recipes-1.0.0.zip`: `c74986d93027d631e976a377ff03b214bc07df42ea3bc6324b3e0bf71ebf81df`
+- **Remaining Limitations:**
+  - `FormaGame/manager` 09G recipe catalog & settings UI consumption remains pending downstream Manager adoption.
+  - Real Windows Unreal Engine packaged dedicated server + two-client execution against matching 09D Shipping binaries remains pending independent Windows Unreal runtime testing (simulated Lua tests do not substitute for Unreal execution).
+  - Production recipe/artifact signing trust roots and hosted delivery remain out of scope for local 09I/09E offline artifacts.

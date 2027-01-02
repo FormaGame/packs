@@ -3,7 +3,7 @@
 > **Framework 1.0.0 local test fixture — NOT a published official pack.**
 > Official declarative deployment recipes (`forma.base`, `forma.empty`, `forma.voting`) live under `recipes/`. Historical `0.1.0` regression inputs remain frozen under `resources/`, `bundles/`, and `experiences/playground/`. This folder (`fixtures/shop/`) holds the Framework `1.0.0` `demo.*` test experience aligned to:
 > - SDK 09D `428e49afaa91c4aca8e7aeafe2b2f513f767ea7c` (canonical contract fingerprint `9e61eba9e25d79c743fd0e36f8ee3e64a504a254502be7f50c47404893e93bb5`)
-> - CLI committed baseline `8075caae4b563fe430faa8125e1c69f4ba30e1fa` (09B; 09E CLI required for 09D fingerprint compatibility)
+> - CLI 09E `f28eb78fcfc94c678314f47421b70a1e26fc9919` (compatible with 09D SDK fingerprint `9e61eba9e25d79c743fd0e36f8ee3e64a504a254502be7f50c47404893e93bb5`)
 > - Reviewed Unreal runtime baseline `0e25df4cab87d5205506eb9292004e5dfbb5f747` (09C acceptance receipt; Shipping binaries built from `23373c38ce2f76f20d30db7be016dd8a7badc47c`)
 
 ## Included Resources

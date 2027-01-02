@@ -5,7 +5,7 @@ This repository provides **Forma Framework 1.0.0 official deployment recipes**, 
 ## Authoritative Framework 1.0.0 Revisions (Phase 09I / 09D)
 
 - **SDK (`FormaGame/sdk`):** `428e49afaa91c4aca8e7aeafe2b2f513f767ea7c` (09D canonical contract fingerprint `9e61eba9e25d79c743fd0e36f8ee3e64a504a254502be7f50c47404893e93bb5`)
-- **CLI (`FormaGame/cli`):** `8075caae4b563fe430faa8125e1c69f4ba30e1fa` (09B committed baseline; pin the committed 09E CLI revision for 09D fingerprint compatibility)
+- **CLI (`FormaGame/cli`):** `f28eb78fcfc94c678314f47421b70a1e26fc9919` (09E committed CLI matching the 09D SDK fingerprint)
 - **Unreal runtime (`FormaGame/forma`):** `0e25df4cab87d5205506eb9292004e5dfbb5f747` (09C acceptance receipt; Shipping binaries built from `23373c38ce2f76f20d30db7be016dd8a7badc47c`)
 - **Manager (`FormaGame/manager`):** `afd0e247a2bf7e1aa0f94364e3723fa8f3ae04a2` (09A/09B baseline; 09G pending)
 

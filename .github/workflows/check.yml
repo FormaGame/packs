@@ -4,9 +4,8 @@ permissions:
   contents: read
 
 env:
-  # 09B committed CLI baseline (P3 fix from 9a7d510). Replace with the committed 09E CLI SHA
-  # once 09E lands on FormaGame/cli so CI matches the 09D SDK fingerprint (9e61eba9...).
-  FORMA_CLI_REF: 8075caae4b563fe430faa8125e1c69f4ba30e1fa
+  # Pinned 09E committed CLI and 09D SDK revisions sharing canonical Framework 1.0.0 fingerprint 9e61eba9...
+  FORMA_CLI_REF: f28eb78fcfc94c678314f47421b70a1e26fc9919
   FORMA_SDK_REF: 428e49afaa91c4aca8e7aeafe2b2f513f767ea7c
 
 jobs:
