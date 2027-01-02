@@ -192,6 +192,7 @@ python3 scripts/shop_scenarios.py package --cli "$CLI" --output dist/forma-shop-
   - `tests/test_shop_scenarios.py` (assert pinned 09E CLI SHA and forbid 09B `8075caa`)
   - `fixtures/shop/expected-messages.json`, `fixtures/voting/expected-messages.json` (`cliCommit`)
   - `README.md`, `fixtures/shop/README.md`, `fixtures/voting/README.md` (active CLI pin docs)
+  - `scripts/voting_fixture.py`, `scripts/recipes.py`, `tests/test_recipes.py` (Windows ACL pre-check `verify_windows_profile_permissions(..., has_experience=False)` support for `experience = "none"` recipes such as `forma.base`, plus unit regression coverage after Windows run `53266079121`)
   - `09I-receipt.md` (this addendum; sections 1–8 preserved as historical evidence)
 - **Local Verification (Clean Committed 09E CLI `f28eb78` Built with `cargo build --locked --offline`):**
   - `PASS`: `forma --version` (`forma 1.0.0`), `forma --offline doctor --json` (`fingerprint 9e61eba9e25d79c743fd0e36f8ee3e64a504a254502be7f50c47404893e93bb5`)
@@ -200,7 +201,7 @@ python3 scripts/shop_scenarios.py package --cli "$CLI" --output dist/forma-shop-
   - `PASS`: `scripts/shop_scenarios.py verify-all --cli <09E-cli> --sdk <09D-sdk>` (offline SDK install + linked check + tamper rejection)
   - `PASS`: `scripts/voting_fixture.py verify-all --cli <09E-cli> --sdk <09D-sdk>` (offline SDK install + split isolation + `server validate` + all 4 negative checks)
   - `PASS`: `scripts/recipes.py verify-all --cli <09E-cli> --sdk <09D-sdk>` (all 3 recipes, 8 negative settings, clean + repeated + Unicode/spaced + custom override deployments)
-  - `PASS`: `FORMA_CLI=<09E-cli> FORMA_SDK=<09D-sdk> python3 -m unittest discover -s tests -v` (`24/24` passed)
+  - `PASS`: `FORMA_CLI=<09E-cli> FORMA_SDK=<09D-sdk> python3 -m unittest discover -s tests -v` (`25/25` passed)
   - `PASS`: Double-build deterministic bundle verification (`diff -ru` + `cmp`) with committed 09E CLI `f28eb78`:
     - `forma-shop-test-1.0.0.zip`: `00c260da9756c7b3a651c05ecb866d54fa4d23a059f6c0fc3cf37b4531ac85c1`
     - `forma-voting-test-1.0.0.zip`: `1a845eb939a0c66d721be597188c555211986b6d75312308bdd6ad7a056516f5`

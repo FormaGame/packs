@@ -9,11 +9,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import recipes as rc
 import tooling
+import voting_fixture as vf
 
 
 class RecipesAndToolingTests(unittest.TestCase):
@@ -120,6 +122,52 @@ class RecipesAndToolingTests(unittest.TestCase):
         bad_recipe["fingerprint"] = "0" * 64
         with self.assertRaises(ValueError):
             rc.resolve_recipe_lock_bytes(bad_recipe)
+
+    def test_windows_acl_precheck_supports_experience_none_profiles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp) / "forma-base"
+            profile.mkdir()
+            (profile / "server.toml").write_text("schema = 1\n", encoding="utf-8")
+
+            inspected = []
+
+            def fake_inspect(target, expected_sid, current_identity):
+                inspected.append(target)
+                is_dir = target == profile
+                return {
+                    "path": str(target),
+                    "isDir": is_dir,
+                    "currentProcessIdentity": current_identity,
+                    "currentOperatorSid": expected_sid,
+                    "fileAttributes": [],
+                    "fileAttributesRaw": 0,
+                    "canOpenForRead": True,
+                    "readError": None,
+                    "canInspectSecurityDescriptor": True,
+                    "securityDescriptorError": None,
+                    "ownerSid": expected_sid,
+                    "ownerMatchesOperator": True,
+                    "aclInheritanceProtected": True,
+                    "aces": [{
+                        "type": "ALLOW",
+                        "sid": expected_sid,
+                        "mask": "0x001f01ff",
+                        "flags": ["OBJECT_INHERIT", "CONTAINER_INHERIT"] if is_dir else [],
+                    }],
+                }
+
+            with mock.patch.object(vf.os, "name", "nt"), \
+                 mock.patch.object(vf, "current_windows_identity", return_value=("HOST\\user", "S-1-5-21-1-2-3-1001")), \
+                 mock.patch.object(vf, "inspect_windows_acl", side_effect=fake_inspect):
+                vf.verify_windows_profile_permissions(profile, has_experience=False)
+                self.assertEqual(inspected, [profile, profile / "server.toml"])
+
+                inspected.clear()
+                vf.verify_windows_profile_permissions(profile, has_experience=True)
+                self.assertEqual(
+                    inspected,
+                    [profile, profile / "server.toml", profile / "experience", profile / "operator"],
+                )
 
     def test_cli_verify_all_and_deterministic_recipe_bundle(self):
         cli_env = os.environ.get("FORMA_CLI")

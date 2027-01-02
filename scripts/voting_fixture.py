@@ -527,7 +527,7 @@ def evaluate_windows_acl_diagnostics(report: dict) -> list:
     return errors
 
 
-def verify_windows_profile_permissions(profile_dir: Path) -> list:
+def verify_windows_profile_permissions(profile_dir: Path, *, has_experience: bool = True) -> list:
     """Inspect and assert effective Windows ACLs across the profile before `forma server validate`."""
     if os.name != "nt":
         return []
@@ -535,13 +535,16 @@ def verify_windows_profile_permissions(profile_dir: Path) -> list:
     targets = [
         profile_dir,
         profile_dir / "server.toml",
-        profile_dir / "experience",
-        profile_dir / "operator",
     ]
-    lock_file = profile_dir / "experience" / "forma.lock"
+    exp_dir = profile_dir / "experience"
+    op_dir = profile_dir / "operator"
+    if has_experience or exp_dir.exists():
+        targets.append(exp_dir)
+    if has_experience or op_dir.exists():
+        targets.append(op_dir)
+    lock_file = exp_dir / "forma.lock"
     if lock_file.exists():
         targets.append(lock_file)
-    op_dir = profile_dir / "operator"
     if op_dir.is_dir():
         for nested in sorted(op_dir.rglob("*")):
             if nested.is_file():

@@ -717,7 +717,7 @@ def deploy_recipe(
     )
     vf.write_lf(profile_dir / "server.toml", server_toml)
     vf.enforce_private_permissions(profile_dir)
-    vf.verify_windows_profile_permissions(profile_dir)
+    vf.verify_windows_profile_permissions(profile_dir, has_experience=has_experience)
 
     val_proc = subprocess.run(
         [cli_path, "--offline", "server", "validate", "--json"],
