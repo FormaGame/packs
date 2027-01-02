@@ -23,6 +23,24 @@ local function readConfigString(key, fallback)
     return fallback
 end
 
+local function readConfigInteger(key, fallback, minVal, maxVal)
+    local res = Forma.Config.Get(key, fallback)
+    if res.success and VotingConfig.isInteger(res.data) then
+        if (minVal == nil or res.data >= minVal) and (maxVal == nil or res.data <= maxVal) then
+            return res.data
+        end
+    end
+    return fallback
+end
+
+local function readConfigBoolean(key, fallback)
+    local res = Forma.Config.Get(key, fallback)
+    if res.success and type(res.data) == "boolean" then
+        return res.data
+    end
+    return fallback
+end
+
 local function copyMap(tbl)
     local out = {}
     if type(tbl) == "table" then
@@ -66,6 +84,9 @@ local options = {
     readConfigString("voting.option2", VotingConfig.defaultOptions[2]),
     readConfigString("voting.option3", VotingConfig.defaultOptions[3]),
 }
+local minVotesToClose = readConfigInteger("voting.min_votes_to_close", 0, 0, 128)
+local allowTieClose = readConfigBoolean("voting.allow_tie_close", true)
+local announcePeerEvents = readConfigBoolean("voting.announce_peer_events", true)
 local auditTag = readConfigString("voting.audit_tag", "default-server-audit")
 
 local function makePublicState(round, status, counts, total, winner, winnerLabel)
@@ -267,8 +288,17 @@ local function handleCloseRound(context, payload)
     if pub.status ~= "open" then
         return fail("conflict", "Round " .. tostring(pub.round) .. " is already closed")
     end
+    if (pub.total or 0) < minVotesToClose then
+        return fail(
+            "conflict",
+            string.format("At least %d votes are required before closing round %d", minVotesToClose, pub.round)
+        )
+    end
 
     local winner, winnerLabel = VotingConfig.computeWinner(pub.counts, pub.options)
+    if not allowTieClose and winnerLabel == "Tie" then
+        return fail("conflict", "Cannot close round " .. tostring(pub.round) .. " while top options are tied")
+    end
     local closedPublic = makePublicState(pub.round, "closed", pub.counts, pub.total, winner, winnerLabel)
     local commit = Forma.State.CompareAndSet(VotingConfig.publicStateAddress, pubSnap.revision, closedPublic)
     if not commit.success then
@@ -409,11 +439,13 @@ trackSubscription(
             markerPresent = snap.value.markerPresent,
         }
         Forma.State.CompareAndSet(VotingConfig.privateStateAddress, snap.revision, nextPrivate)
-        Forma.Log.Info(string.format(
-            "Voting peer %s: connected=%s",
-            playerId:sub(1, 8),
-            tostring(connected == true)
-        ))
+        if announcePeerEvents then
+            Forma.Log.Info(string.format(
+                "Voting peer %s: connected=%s",
+                playerId:sub(1, 8),
+                tostring(connected == true)
+            ))
+        end
     end),
     "Server.OnConnection"
 )

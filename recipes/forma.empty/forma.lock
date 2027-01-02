@@ -1,0 +1,13 @@
+schema = 1
+
+[roots]
+"forma.empty" = "=1.0.0"
+
+[[package]]
+id = "forma.empty"
+version = "1.0.0"
+source = "path"
+origin = "packages/forma.empty"
+checksum = "2ca95f89eab9f3ff6784bf7693f7e41d7762b20cba45af098200c10a6d3b80d8"
+dependencies = []
+kind = "resource"

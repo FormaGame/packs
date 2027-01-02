@@ -4,14 +4,18 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from tooling import resolve_trusted_cli
 
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
-parser.add_argument("--cli", default="forma")
+parser.add_argument("--cli", default=None, help="Explicit path to a trusted Framework 1.0.0 forma CLI binary")
 parser.add_argument("--output", type=Path, default=ROOT / "fixtures/generated")
 parser.add_argument("--check", action="store_true", help="Also exercise the new CLI and Lua 5.4")
 args = parser.parse_args()
-cli = str(Path(shutil.which(args.cli) or args.cli).resolve())
+cli = resolve_trusted_cli(args.cli, root_dir=ROOT)
 out = args.output.resolve()
 if args.check:
     probe = json.loads(subprocess.check_output(

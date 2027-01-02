@@ -1092,4 +1092,60 @@ at:disconnectClient(PLAYER_B)
 at:disconnectClient(OPERATOR)
 at:stopServer()
 
-print("08P multiplayer voting behavioral suite passed (11-step scenario + 16 request lifecycle regressions + atomic State.BatchSet suite, 0 orphans)")
+-- =========================================================================
+-- 09D PACKAGE SETTINGS BEHAVIOR SUITE (ZERO LUA EDITS)
+-- =========================================================================
+local cfg = newCluster()
+cfg:grantPlayer(OPERATOR, "voting.admin")
+cfg.configPublic["voting.question"] = "Pick the next circuit"
+cfg.configPublic["voting.option1"] = "Canyon Sprint"
+cfg.configPublic["voting.option2"] = "Harbor Drift"
+cfg.configPublic["voting.option3"] = "City Loop"
+cfg.configPublic["voting.min_votes_to_close"] = 2
+cfg.configPublic["voting.allow_tie_close"] = false
+cfg.configServer["voting.announce_peer_events"] = false
+cfg.configServer["voting.audit_tag"] = "custom-09d-audit"
+cfg:startServer()
+
+local cfgA = cfg:connectClient(PLAYER_A)
+local cfgB = cfg:connectClient(PLAYER_B)
+local cfgC = cfg:connectClient(PLAYER_C)
+local cfgOp = cfg:connectClient(OPERATOR)
+
+-- announce_peer_events = false suppresses peer connection logs.
+assert(not hasLog(cfg.serverLogs, "Voting peer "), "announce_peer_events=false must suppress peer presence logs")
+
+-- Custom question & options from config take effect without modifying Lua.
+local cfgRes0 = cfg:runCommand(PLAYER_A, "results")
+assert(cfgRes0.message:find("Pick the next circuit | 1) Canyon Sprint: 0, 2) Harbor Drift: 0, 3) City Loop: 0", 1, true))
+assert(cfg.stateStore["server::voting.private"].value.auditTag == "custom-09d-audit")
+assert(cfg.stateStore["global::voting.public"].value.auditTag == nil)
+
+-- min_votes_to_close = 2 rejects closing when only 1 vote has been cast.
+assert(cfg:runCommand(PLAYER_A, "1").success)
+cfgOp.logs = {}
+assert(cfg:runCommand(OPERATOR, "close").success)
+assert(hasLog(cfgOp.logs, "Vote action rejected (conflict): At least 2 votes are required before closing round 1"))
+assert(cfg.stateStore["global::voting.public"].value.status == "open")
+
+-- allow_tie_close = false rejects closing when votes are tied (1 vs 1).
+assert(cfg:runCommand(PLAYER_B, "2").success)
+cfgOp.logs = {}
+assert(cfg:runCommand(OPERATOR, "close").success)
+assert(hasLog(cfgOp.logs, "Vote action rejected (conflict): Cannot close round 1 while top options are tied"))
+assert(cfg.stateStore["global::voting.public"].value.status == "open")
+
+-- Breaking the tie (2 vs 1) allows closing cleanly.
+assert(cfg:runCommand(PLAYER_C, "1").success)
+cfgOp.logs = {}
+assert(cfg:runCommand(OPERATOR, "close").success)
+assert(hasLog(cfgOp.logs, "Round 1 closed: Canyon Sprint (3 votes)"))
+assert(cfg.stateStore["global::voting.public"].value.status == "closed")
+
+cfg:disconnectClient(PLAYER_A)
+cfg:disconnectClient(PLAYER_B)
+cfg:disconnectClient(PLAYER_C)
+cfg:disconnectClient(OPERATOR)
+cfg:stopServer()
+
+print("08P/09I multiplayer voting behavioral suite passed (11-step scenario + 16 request lifecycle + atomic State.BatchSet + 09D settings, 0 orphans)")

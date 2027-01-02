@@ -1,0 +1,19 @@
+schema = 1
+
+[package]
+id = "forma.empty"
+name = "Forma Empty Starter"
+type = "resource"
+version = "1.0.0"
+runtime = "^1.0.0"
+capabilities = [
+  "log",
+  "resources",
+  "runtime.read",
+]
+
+[scripts]
+client = ["client/main.lua"]
+server = ["server/main.lua"]
+
+[dependencies]

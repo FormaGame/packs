@@ -252,6 +252,10 @@ try {
     $failedFresh = Join-Path $TestRoot "failed-fresh-setup"
     $missingCli = Join-Path $TestRoot "definitely-missing-forma.exe"
     Assert-Fails {
+        & $ScriptPath -Action setup -WorkDir $failedFresh -Cli "forma.exe"
+    } "setup must refuse bare forma.exe from global PATH (09C P1)"
+    Assert-True (-not (Test-Path -LiteralPath $failedFresh)) "Refused bare CLI must not leave workspace behind"
+    Assert-Fails {
         & $ScriptPath -Action setup -WorkDir $failedFresh -Cli $missingCli
     } "setup with missing CLI must fail"
     Assert-True (-not (Test-Path -LiteralPath $failedFresh)) "Failed fresh setup must clean up the workspace it created"

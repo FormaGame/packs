@@ -1,0 +1,79 @@
+{
+  "defaults": {
+    "demo.voting": {
+      "voting.allow_tie_close": true,
+      "voting.min_votes_to_close": 0,
+      "voting.option1": "Street racing",
+      "voting.option2": "Exploration",
+      "voting.option3": "Free roam",
+      "voting.question": "What should the next activity be?"
+    }
+  },
+  "description": "Reference server-authoritative multiplayer voting experience with atomic state commits and configurable prompt and round rules.",
+  "experience": "forma.voting",
+  "fingerprint": "9e61eba9e25d79c743fd0e36f8ee3e64a504a254502be7f50c47404893e93bb5",
+  "framework": "1.0.0",
+  "id": "forma.voting",
+  "map": "/Game/Maps/Greybox",
+  "name": "Forma Voting Experience",
+  "optional": [],
+  "packages": [
+    {
+      "capabilities": [
+        "commands",
+        "config.read",
+        "log",
+        "native.observe",
+        "network.client",
+        "network.receive",
+        "permissions.check",
+        "resources",
+        "runtime.read",
+        "server.read",
+        "session.read",
+        "state.read",
+        "state.write",
+        "subscriptions.remove",
+        "tasks"
+      ],
+      "checksum": "749d4c5810b451e602a949f891102850498ac9b1b83881a24b1e4001b0ba6160",
+      "dependencies": {},
+      "id": "demo.voting",
+      "kind": "resource",
+      "settingsSha256": "c3b87a9214fd9722cb99f9e96cbf6a1e10484bddcd93997cda9ba763313ed797",
+      "version": "1.0.0"
+    }
+  ],
+  "publisher": "forma.official",
+  "required": [
+    "demo.voting"
+  ],
+  "requirements": {
+    "capabilities": [
+      "commands",
+      "config.read",
+      "log",
+      "native.observe",
+      "network.client",
+      "network.receive",
+      "permissions.check",
+      "resources",
+      "runtime.read",
+      "server.read",
+      "session.read",
+      "state.read",
+      "state.write",
+      "subscriptions.remove",
+      "tasks"
+    ],
+    "freeBytes": 65536
+  },
+  "schema": 1,
+  "server": {
+    "maxPlayers": 8,
+    "tickHz": 30,
+    "visibility": "private"
+  },
+  "source": "local",
+  "version": "1.0.0"
+}

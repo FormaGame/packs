@@ -1,0 +1,270 @@
+{
+  "fingerprint": "9e61eba9e25d79c743fd0e36f8ee3e64a504a254502be7f50c47404893e93bb5",
+  "framework": "1.0.0",
+  "recipes": [
+    {
+      "compatibility": {
+        "fingerprint": "9e61eba9e25d79c743fd0e36f8ee3e64a504a254502be7f50c47404893e93bb5",
+        "framework": "1.0.0",
+        "map": "/Game/Maps/Greybox",
+        "runtime": "^1.0.0"
+      },
+      "configurationFields": [],
+      "dependencies": [],
+      "description": "Minimal private Greybox dedicated server with sensible defaults and no custom user scripts.",
+      "id": "forma.base",
+      "installationRequirements": {
+        "capabilities": [],
+        "freeBytes": 1024,
+        "packageCount": 0
+      },
+      "lockPath": null,
+      "lockSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "name": "Forma Base (Greybox)",
+      "publisher": "forma.official",
+      "recipePath": "recipes/forma.base/recipe.json",
+      "recipeSha256": "5198e5568a4ad9f8ee1390cda02b2321677898bfc7a79075fa4dcf38fec0f881",
+      "serverDefaults": {
+        "maxPlayers": 8,
+        "tickHz": 30,
+        "visibility": "private"
+      },
+      "settings": {},
+      "source": "local",
+      "supportedExecutionModes": [
+        "dedicated"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "compatibility": {
+        "fingerprint": "9e61eba9e25d79c743fd0e36f8ee3e64a504a254502be7f50c47404893e93bb5",
+        "framework": "1.0.0",
+        "map": "/Game/Maps/Greybox",
+        "runtime": "^1.0.0"
+      },
+      "configurationFields": [],
+      "dependencies": [
+        {
+          "checksum": "2ca95f89eab9f3ff6784bf7693f7e41d7762b20cba45af098200c10a6d3b80d8",
+          "dependencies": {},
+          "id": "forma.empty",
+          "kind": "resource",
+          "version": "1.0.0"
+        }
+      ],
+      "description": "Minimal supported blank creator deployment with a valid client and server Lua runtime entry point.",
+      "id": "forma.empty",
+      "installationRequirements": {
+        "capabilities": [
+          "log",
+          "resources",
+          "runtime.read"
+        ],
+        "freeBytes": 16384,
+        "packageCount": 1
+      },
+      "lockPath": "recipes/forma.empty/forma.lock",
+      "lockSha256": "7297284220f4c6029b90c859a9ce8c0a008f10d94ff4a8e8ab6864c4032bae13",
+      "name": "Forma Empty Starter",
+      "publisher": "forma.official",
+      "recipePath": "recipes/forma.empty/recipe.json",
+      "recipeSha256": "405c6c2bc040ab8b8175c529049d1bd7429860ff5eea77650e61d445ac520d29",
+      "serverDefaults": {
+        "maxPlayers": 8,
+        "tickHz": 30,
+        "visibility": "private"
+      },
+      "settings": {},
+      "source": "local",
+      "supportedExecutionModes": [
+        "dedicated",
+        "standalone"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "compatibility": {
+        "fingerprint": "9e61eba9e25d79c743fd0e36f8ee3e64a504a254502be7f50c47404893e93bb5",
+        "framework": "1.0.0",
+        "map": "/Game/Maps/Greybox",
+        "runtime": "^1.0.0"
+      },
+      "configurationFields": [
+        {
+          "apply": "reload",
+          "default": "What should the next activity be?",
+          "description": "Prompt displayed to players when listing or casting votes.",
+          "group": "prompt",
+          "groupLabel": "Question & Options",
+          "key": "voting.question",
+          "kind": "string",
+          "label": "Voting question",
+          "maxLength": 128,
+          "minLength": 1,
+          "package": "demo.voting",
+          "required": true,
+          "visibility": "public"
+        },
+        {
+          "apply": "reload",
+          "default": "Street racing",
+          "description": "Label for option 1 (/vote 1).",
+          "group": "prompt",
+          "groupLabel": "Question & Options",
+          "key": "voting.option1",
+          "kind": "string",
+          "label": "Option 1",
+          "maxLength": 128,
+          "minLength": 1,
+          "package": "demo.voting",
+          "required": true,
+          "visibility": "public"
+        },
+        {
+          "apply": "reload",
+          "default": "Exploration",
+          "description": "Label for option 2 (/vote 2).",
+          "group": "prompt",
+          "groupLabel": "Question & Options",
+          "key": "voting.option2",
+          "kind": "string",
+          "label": "Option 2",
+          "maxLength": 128,
+          "minLength": 1,
+          "package": "demo.voting",
+          "required": true,
+          "visibility": "public"
+        },
+        {
+          "apply": "reload",
+          "default": "Free roam",
+          "description": "Label for option 3 (/vote 3).",
+          "group": "prompt",
+          "groupLabel": "Question & Options",
+          "key": "voting.option3",
+          "kind": "string",
+          "label": "Option 3",
+          "maxLength": 128,
+          "minLength": 1,
+          "package": "demo.voting",
+          "required": true,
+          "visibility": "public"
+        },
+        {
+          "apply": "reload",
+          "default": 0,
+          "description": "Minimum total votes required before an operator may close the active round (0 allows closing at any time).",
+          "group": "behavior",
+          "groupLabel": "Voting Behavior",
+          "key": "voting.min_votes_to_close",
+          "kind": "integer",
+          "label": "Minimum votes to close",
+          "max": 128,
+          "min": 0,
+          "package": "demo.voting",
+          "required": false,
+          "visibility": "public"
+        },
+        {
+          "apply": "reload",
+          "default": true,
+          "description": "Allow an operator to close a round when the leading options are tied.",
+          "group": "behavior",
+          "groupLabel": "Voting Behavior",
+          "key": "voting.allow_tie_close",
+          "kind": "boolean",
+          "label": "Allow closing on tie",
+          "package": "demo.voting",
+          "required": false,
+          "visibility": "public"
+        },
+        {
+          "apply": "reload",
+          "default": true,
+          "description": "Log anonymized peer connect and disconnect events in server logs.",
+          "group": "server",
+          "groupLabel": "Server Audit & Logging",
+          "key": "voting.announce_peer_events",
+          "kind": "boolean",
+          "label": "Log peer presence events",
+          "package": "demo.voting",
+          "required": false,
+          "visibility": "server"
+        },
+        {
+          "apply": "restart",
+          "default": "demo-voting-server-only-config",
+          "description": "Server-only audit tag stored in server-private state (never replicated to clients; requires server restart).",
+          "group": "server",
+          "groupLabel": "Server Audit & Logging",
+          "key": "voting.audit_tag",
+          "kind": "string",
+          "label": "Server audit tag",
+          "maxLength": 64,
+          "minLength": 1,
+          "package": "demo.voting",
+          "required": false,
+          "visibility": "server"
+        }
+      ],
+      "dependencies": [
+        {
+          "checksum": "749d4c5810b451e602a949f891102850498ac9b1b83881a24b1e4001b0ba6160",
+          "dependencies": {},
+          "id": "demo.voting",
+          "kind": "resource",
+          "version": "1.0.0"
+        }
+      ],
+      "description": "Reference server-authoritative multiplayer voting experience with atomic state commits and configurable prompt and round rules.",
+      "id": "forma.voting",
+      "installationRequirements": {
+        "capabilities": [
+          "commands",
+          "config.read",
+          "log",
+          "native.observe",
+          "network.client",
+          "network.receive",
+          "permissions.check",
+          "resources",
+          "runtime.read",
+          "server.read",
+          "session.read",
+          "state.read",
+          "state.write",
+          "subscriptions.remove",
+          "tasks"
+        ],
+        "freeBytes": 65536,
+        "packageCount": 1
+      },
+      "lockPath": "recipes/forma.voting/forma.lock",
+      "lockSha256": "7ffeb5c43fff443316615aae5ca6058e6a7203a80bacac4bc6d40a39d2fa147f",
+      "name": "Forma Voting Experience",
+      "publisher": "forma.official",
+      "recipePath": "recipes/forma.voting/recipe.json",
+      "recipeSha256": "fc7e037e8d3c2b576a0b5a7ace7fb869e96e64596b9f5a70db2a7be3ab55f578",
+      "serverDefaults": {
+        "maxPlayers": 8,
+        "tickHz": 30,
+        "visibility": "private"
+      },
+      "settings": {
+        "demo.voting": {
+          "path": "recipes/forma.voting/settings/demo.voting.settings.json",
+          "sha256": "c3b87a9214fd9722cb99f9e96cbf6a1e10484bddcd93997cda9ba763313ed797",
+          "version": 1
+        }
+      },
+      "source": "local",
+      "supportedExecutionModes": [
+        "dedicated"
+      ],
+      "version": "1.0.0"
+    }
+  ],
+  "schema": 1,
+  "sdkCommit": "428e49afaa91c4aca8e7aeafe2b2f513f767ea7c"
+}

@@ -70,6 +70,10 @@ try {
     & $Python scripts/voting_fixture.py verify-all --cli $Cli --sdk $Sdk
     if ($LASTEXITCODE -ne 0) { throw "voting_fixture.py verify-all failed (exit $LASTEXITCODE)" }
 
+    Write-Host "=== [Standard User] recipes.py verify-all ==="
+    & $Python scripts/recipes.py verify-all --cli $Cli --sdk $Sdk
+    if ($LASTEXITCODE -ne 0) { throw "recipes.py verify-all failed (exit $LASTEXITCODE)" }
+
     Write-Host "=== [Standard User] python unittest suite ==="
     & $Python -m unittest discover -s tests -v
     if ($LASTEXITCODE -ne 0) { throw "unittest discover failed (exit $LASTEXITCODE)" }

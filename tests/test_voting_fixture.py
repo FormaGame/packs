@@ -87,6 +87,8 @@ class VotingFixtureTests(unittest.TestCase):
         self.assertIn("$Directory.SetAccessControl($Acl)", setup_text)
         self.assertIn("$File.SetAccessControl($Acl)", setup_text)
         self.assertIn("InheritanceFlags]::None", setup_text)
+        self.assertIn("Resolve-TrustedFormaCli", setup_text)
+        self.assertNotIn('[string]$Cli = "forma.exe"', setup_text)
         self.assertNotIn("Set-Acl", setup_text)
         self.assertNotIn("icacls", setup_text)
         ci_std = (ROOT / "scripts" / "ci_windows_standard_user.ps1").read_text(encoding="utf-8")

@@ -1,8 +1,9 @@
 {
-  "version": 1,
   "values": {
     "voting": {
+      "announce_peer_events": true,
       "audit_tag": "demo-voting-server-only-config"
     }
-  }
+  },
+  "version": 1
 }

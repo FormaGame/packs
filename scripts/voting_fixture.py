@@ -14,12 +14,15 @@ import sys
 import tempfile
 import zipfile
 
-SDK_VERSION = "1.0.0"
-SDK_COMMIT = "bb54f37f85ad1ab985b7a8fd54aa7c9be1928ed6"
-SDK_DISTRIBUTION_COMMIT = "bb8ca98a30bea2b4b241f271c77630236acbd1c6"
-SDK_FINGERPRINT = "988ffbcdd1e26da08e65daed478978c9e800847100c18da7ac03aed13e4504ac"
-CLI_COMMIT = "9a7d51006c9116cee258798aea216a5222f86106"
-FORMA_COMMIT = "73a06c8bd0e6c5cbd504b2062c25f39e6c082c3c"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import tooling
+
+SDK_VERSION = tooling.SDK_VERSION
+SDK_COMMIT = tooling.SDK_COMMIT
+SDK_DISTRIBUTION_COMMIT = tooling.SDK_COMMIT
+SDK_FINGERPRINT = tooling.SDK_FINGERPRINT
+CLI_COMMIT = tooling.CLI_COMMIT
+FORMA_COMMIT = tooling.FORMA_COMMIT
 ARTIFACT_NAME = "forma-voting-test-1.0.0"
 SERVER_ONLY_MARKER = "demo.voting:server-only-marker:08p"
 
@@ -122,11 +125,7 @@ def write_lf(path: Path, text: str) -> None:
 
 
 def resolve_cli(cli_arg: str) -> str:
-    found = shutil.which(cli_arg)
-    path = Path(found or cli_arg).resolve()
-    if not path.is_file():
-        raise SystemExit(f"Forma CLI executable not found: {cli_arg}")
-    return str(path)
+    return tooling.resolve_trusted_cli(cli_arg, root_dir=find_repo_root())
 
 
 def run_cli(cli: str, cwd: Path, *args: str, env_override: dict = None, expect_ok: bool = True) -> subprocess.CompletedProcess:
@@ -902,31 +901,33 @@ Write-Host "All voting bundle checksums verified."
 
 ## 2. Prepare Private Isolated Server Profile
 
+Always pass an explicit trusted Framework 1.0.0 CLI executable path (never bare `forma.exe` from global `PATH`):
+
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\\voting-server-setup.ps1 -Action setup -ProfileDir C:\\FormaTest\\voting -Cli forma.exe
+powershell -ExecutionPolicy Bypass -File scripts\\voting-server-setup.ps1 -Action setup -ProfileDir C:\\FormaTest\\voting -Cli C:\\FormaKit\\forma.exe
 ```
 
 Optional: grant `voting.admin` to a specific test operator UUID (updates `operator\\access.json` and re-seals `server.toml` atomically):
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\\voting-server-setup.ps1 -Action grant-admin -ProfileDir C:\\FormaTest\\voting -AdminPlayerId 00000000-0000-4000-8000-000000000001 -Cli forma.exe
+powershell -ExecutionPolicy Bypass -File scripts\\voting-server-setup.ps1 -Action grant-admin -ProfileDir C:\\FormaTest\\voting -AdminPlayerId 00000000-0000-4000-8000-000000000001 -Cli C:\\FormaKit\\forma.exe
 ```
 
 ## 3. Start Dedicated Server & Inspect via CLI
 
-Run from inside `C:\\FormaTest\\voting` (so `forma.exe` discovers `server.toml` directly; `--profile` selects a registered profile name rather than a path):
+Run from inside `C:\\FormaTest\\voting` (so the trusted CLI discovers `server.toml` directly; `--profile` selects a registered profile name rather than a path):
 ```powershell
 cd C:\\FormaTest\\voting
-forma.exe --offline server validate --json
-forma.exe --offline server install --artifact <path-to-server-artifact-dir> --public-key <base64-pubkey> --manifest-sha256 <sha256>
-forma.exe server start
+C:\\FormaKit\\forma.exe --offline server validate --json
+C:\\FormaKit\\forma.exe --offline server install --artifact <path-to-server-artifact-dir> --public-key <base64-pubkey> --manifest-sha256 <sha256>
+C:\\FormaKit\\forma.exe server start
 ```
 
 In a second terminal inside `C:\\FormaTest\\voting`:
 ```powershell
 cd C:\\FormaTest\\voting
-forma.exe server status --json
-forma.exe server resources list --json
-forma.exe server players --json
+C:\\FormaKit\\forma.exe server status --json
+C:\\FormaKit\\forma.exe server resources list --json
+C:\\FormaKit\\forma.exe server players --json
 ```
 
 ## 4. Run Two-Player Scenario (11 Deterministic Steps & Expected Transcript)
@@ -935,23 +936,23 @@ Launch two packaged Forma clients with separate `-FormaSaved` folders and `-Form
 
 | Step | Actor | Command / Action | Expected Visible Output |
 | --- | --- | --- | --- |
-| 1 | Player A | Connect | `Voting client synchronized: Round 1 (open) \| What should the next activity be? \| 1) Street racing: 0, 2) Exploration: 0, 3) Free roam: 0 \| Total: 0` |
-| 2 | Player B | Connect | `Voting client synchronized: Round 1 (open) \| What should the next activity be? \| 1) Street racing: 0, 2) Exploration: 0, 3) Free roam: 0 \| Total: 0` |
-| 3 | Player A | `/vote 1` | `Vote accepted for option 1 (Round 1 total: 1 \| 1:1, 2:0, 3:0)` |
-| 4 | Player B | `/vote 2` | `Vote accepted for option 2 (Round 1 total: 2 \| 1:1, 2:1, 3:0)` |
-| 5 | Both | `/vote results` | `Round 1 (open) \| What should the next activity be? \| 1) Street racing: 1, 2) Exploration: 1, 3) Free roam: 0 \| Total: 2 (rev <N>)` |
+| 1 | Player A | Connect | `Voting client synchronized: Round 1 (open) \\| What should the next activity be? \\| 1) Street racing: 0, 2) Exploration: 0, 3) Free roam: 0 \\| Total: 0` |
+| 2 | Player B | Connect | `Voting client synchronized: Round 1 (open) \\| What should the next activity be? \\| 1) Street racing: 0, 2) Exploration: 0, 3) Free roam: 0 \\| Total: 0` |
+| 3 | Player A | `/vote 1` | `Vote accepted for option 1 (Round 1 total: 1 \\| 1:1, 2:0, 3:0)` |
+| 4 | Player B | `/vote 2` | `Vote accepted for option 2 (Round 1 total: 2 \\| 1:1, 2:1, 3:0)` |
+| 5 | Both | `/vote results` | `Round 1 (open) \\| What should the next activity be? \\| 1) Street racing: 1, 2) Exploration: 1, 3) Free roam: 0 \\| Total: 2 (rev <N>)` |
 | 6 | Player A | `/vote 3` | `Vote action rejected (conflict): You have already voted in round 1` (totals remain `Total: 2`) |
 | 7 | Player B | Disconnect | Peer disconnected; Player B's vote remains in `server:voting.private` |
 | 8 | Player B | Reconnect | Receives current Round 1 baseline (`Total: 2`) via `State.SubscribeScoped` |
 | 9 | Both | `/vote results` (+ Player B `/vote 3`) | Both show `Total: 2`; Player B duplicate `/vote 3` -> `Vote action rejected (conflict): You have already voted in round 1` |
 | 10 | Ordinary / Operator | `/vote reset` | Ordinary player -> `Vote action denied: Missing permission: voting.admin`; authorized operator (`voting.admin`) -> `Round reset accepted: now on round 2 (open)` |
-| 11 | Both | `/vote results` | `Round 2 (open) \| What should the next activity be? \| 1) Street racing: 0, 2) Exploration: 0, 3) Free roam: 0 \| Total: 0 (rev <N>)` |
+| 11 | Both | `/vote results` | `Round 2 (open) \\| What should the next activity be? \\| 1) Street racing: 0, 2) Exploration: 0, 3) Free roam: 0 \\| Total: 0 (rev <N>)` |
 
 ## 5. Stop & Cleanup
 
 ```powershell
 cd C:\\FormaTest\\voting
-forma.exe server stop
+C:\\FormaKit\\forma.exe server stop
 cd C:\\Work\\{ARTIFACT_NAME}
 powershell -ExecutionPolicy Bypass -File scripts\\voting-server-setup.ps1 -Action cleanup -ProfileDir C:\\FormaTest\\voting -RemoveProfileDir
 ```
@@ -1018,6 +1019,7 @@ def cmd_package(args: argparse.Namespace) -> None:
     scripts_out = out_dir / "scripts"
     scripts_out.mkdir()
     shutil.copyfile(Path(__file__).resolve(), scripts_out / "voting_fixture.py")
+    shutil.copyfile(Path(__file__).resolve().with_name("tooling.py"), scripts_out / "tooling.py")
     ps1 = repo_root / "scripts" / "voting-server-setup.ps1"
     if ps1.is_file():
         shutil.copyfile(ps1, scripts_out / "voting-server-setup.ps1")
@@ -1289,7 +1291,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True)
 
     va = sub.add_parser("verify-all", help="Run full offline verification of demo.voting, split archives, and server profile")
-    va.add_argument("--cli", default="forma")
+    va.add_argument("--cli", default=None)
     va.add_argument("--sdk")
     va.set_defaults(func=cmd_verify_all)
 
@@ -1298,7 +1300,7 @@ def build_parser() -> argparse.ArgumentParser:
     sl.set_defaults(func=cmd_seal)
 
     pk = sub.add_parser("package", help="Build portable Windows voting distribution folder (and optional zip)")
-    pk.add_argument("--cli", default="forma")
+    pk.add_argument("--cli", default=None)
     pk.add_argument("--output", required=True)
     pk.add_argument("--zip")
     pk.add_argument("--overwrite", action="store_true")

@@ -4,8 +4,10 @@ permissions:
   contents: read
 
 env:
-  FORMA_CLI_REF: 9a7d51006c9116cee258798aea216a5222f86106
-  FORMA_SDK_REF: bb54f37f85ad1ab985b7a8fd54aa7c9be1928ed6
+  # 09B committed CLI baseline (P3 fix from 9a7d510). Replace with the committed 09E CLI SHA
+  # once 09E lands on FormaGame/cli so CI matches the 09D SDK fingerprint (9e61eba9...).
+  FORMA_CLI_REF: 8075caae4b563fe430faa8125e1c69f4ba30e1fa
+  FORMA_SDK_REF: 428e49afaa91c4aca8e7aeafe2b2f513f767ea7c
 
 jobs:
   verify-linux:
@@ -29,7 +31,7 @@ jobs:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config lua5.4
       - run: cargo build --locked --manifest-path .cli/Cargo.toml
-      - run: find resources fixtures/shop fixtures/voting tests -name '*.lua' -print0 | xargs -0 -n1 luac5.4 -p
+      - run: find resources packages fixtures/shop fixtures/voting tests -name '*.lua' -print0 | xargs -0 -n1 luac5.4 -p
       - run: |
           lua5.4 tests/shop_behavior.lua
           lua5.4 tests/voting_behavior.lua
@@ -48,6 +50,7 @@ jobs:
           SDK="$(realpath .sdk)"
           python3 scripts/shop_scenarios.py verify-all --cli "$CLI" --sdk "$SDK"
           python3 scripts/voting_fixture.py verify-all --cli "$CLI" --sdk "$SDK"
+          python3 scripts/recipes.py verify-all --cli "$CLI" --sdk "$SDK"
           FORMA_CLI="$CLI" python3 -m unittest discover -s tests -v
           python3 scripts/shop_scenarios.py package --cli "$CLI" --output "$RUNNER_TEMP/shop-a" --zip "$RUNNER_TEMP/shop-a.zip"
           python3 scripts/shop_scenarios.py package --cli "$CLI" --output "$RUNNER_TEMP/shop-b" --zip "$RUNNER_TEMP/shop-b.zip"
@@ -57,6 +60,10 @@ jobs:
           python3 scripts/voting_fixture.py package --cli "$CLI" --output "$RUNNER_TEMP/voting-b" --zip "$RUNNER_TEMP/voting-b.zip"
           diff -ru "$RUNNER_TEMP/voting-a" "$RUNNER_TEMP/voting-b"
           cmp "$RUNNER_TEMP/voting-a.zip" "$RUNNER_TEMP/voting-b.zip"
+          python3 scripts/recipes.py package --cli "$CLI" --output "$RUNNER_TEMP/recipes-a" --zip "$RUNNER_TEMP/recipes-a.zip"
+          python3 scripts/recipes.py package --cli "$CLI" --output "$RUNNER_TEMP/recipes-b" --zip "$RUNNER_TEMP/recipes-b.zip"
+          diff -ru "$RUNNER_TEMP/recipes-a" "$RUNNER_TEMP/recipes-b"
+          cmp "$RUNNER_TEMP/recipes-a.zip" "$RUNNER_TEMP/recipes-b.zip"
 
   verify-windows:
     runs-on: windows-2025
@@ -173,7 +180,14 @@ jobs:
           python scripts/voting_fixture.py package --cli $cli --output $voteRepro --zip (Join-Path $env:RUNNER_TEMP 'vote-b.zip') --overwrite
           if ($LASTEXITCODE -ne 0) { throw 'second voting package failed' }
 
-          foreach ($bundle in @($shopBundle, $voteBundle)) {
+          $recipeBundle = 'dist/forma-recipes-1.0.0'
+          $recipeRepro = Join-Path $env:RUNNER_TEMP 'repro-recipes'
+          python scripts/recipes.py package --cli $cli --output $recipeBundle --zip (Join-Path $env:RUNNER_TEMP 'recipes-a.zip') --overwrite
+          if ($LASTEXITCODE -ne 0) { throw 'recipes package failed' }
+          python scripts/recipes.py package --cli $cli --output $recipeRepro --zip (Join-Path $env:RUNNER_TEMP 'recipes-b.zip') --overwrite
+          if ($LASTEXITCODE -ne 0) { throw 'second recipes package failed' }
+
+          foreach ($bundle in @($shopBundle, $voteBundle, $recipeBundle)) {
               Push-Location $bundle
               try {
                   Get-Content checksums.sha256 | ForEach-Object {
@@ -203,7 +217,8 @@ jobs:
           tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
           assert (tmp / "shop-a.zip").read_bytes() == (tmp / "shop-b.zip").read_bytes(), "shop bundle zip is not deterministic"
           assert (tmp / "vote-a.zip").read_bytes() == (tmp / "vote-b.zip").read_bytes(), "voting bundle zip is not deterministic"
-          print("Verified deterministic Windows shop and voting bundle zips.")
+          assert (tmp / "recipes-a.zip").read_bytes() == (tmp / "recipes-b.zip").read_bytes(), "recipes bundle zip is not deterministic"
+          print("Verified deterministic Windows shop, voting, and recipes bundle zips.")
       - name: Upload Windows shop test distribution artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -216,5 +231,12 @@ jobs:
         with:
           name: forma-voting-test-1.0.0
           path: dist/forma-voting-test-1.0.0/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload Windows official recipes distribution artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: forma-recipes-1.0.0
+          path: dist/forma-recipes-1.0.0/
           if-no-files-found: error
           retention-days: 14

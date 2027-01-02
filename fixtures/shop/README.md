@@ -1,10 +1,10 @@
 # Local Two-Resource Shop Test Fixture (`demo.catalog` + `demo.shop`)
 
 > **Framework 1.0.0 local test fixture — NOT a published official pack.**
-> Official gameplay frameworks (`forma.core`, `forma.economy`, etc.) are not implemented yet. Historical `0.1.0` regression inputs remain frozen under `resources/`, `bundles/`, and `experiences/playground/`. This folder (`fixtures/shop/`) holds the Framework `1.0.0` `demo.*` test experience verified against:
-> - CLI `9a7d51006c9116cee258798aea216a5222f86106`
-> - SDK `bb54f37f85ad1ab985b7a8fd54aa7c9be1928ed6` (distribution `bb8ca98a30bea2b4b241f271c77630236acbd1c6`, contract fingerprint `988ffbcdd1e26da08e65daed478978c9e800847100c18da7ac03aed13e4504ac`)
-> - Reviewed Unreal runtime baseline `73a06c8bd0e6c5cbd504b2062c25f39e6c082c3c`
+> Official declarative deployment recipes (`forma.base`, `forma.empty`, `forma.voting`) live under `recipes/`. Historical `0.1.0` regression inputs remain frozen under `resources/`, `bundles/`, and `experiences/playground/`. This folder (`fixtures/shop/`) holds the Framework `1.0.0` `demo.*` test experience aligned to:
+> - SDK 09D `428e49afaa91c4aca8e7aeafe2b2f513f767ea7c` (canonical contract fingerprint `9e61eba9e25d79c743fd0e36f8ee3e64a504a254502be7f50c47404893e93bb5`)
+> - CLI committed baseline `8075caae4b563fe430faa8125e1c69f4ba30e1fa` (09B; 09E CLI required for 09D fingerprint compatibility)
+> - Reviewed Unreal runtime baseline `0e25df4cab87d5205506eb9292004e5dfbb5f747` (09C acceptance receipt; Shipping binaries built from `23373c38ce2f76f20d30db7be016dd8a7badc47c`)
 
 ## Included Resources
 
@@ -20,9 +20,9 @@ No broken inputs, secrets, production credentials, native shortcuts, or embedded
 
 `demo.shop` requires the player permission `demo.shop.view`. Never hand-edit JSON operator files, never modify normal player permissions, and never store `permissions.json` inside a package or experience directory.
 
-On Windows (pure PowerShell, no Python required):
+On Windows (pure PowerShell, pass an explicit trusted Framework 1.0.0 `forma.exe` path — never a bare `forma.exe` from global `PATH`):
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\shop-test.ps1 -Action setup -WorkDir C:\Work\forma-shop-work -Cli forma.exe
+powershell -ExecutionPolicy Bypass -File scripts\shop-test.ps1 -Action setup -WorkDir C:\Work\forma-shop-work -Cli C:\FormaKit\forma.exe
 powershell -ExecutionPolicy Bypass -File scripts\shop-test.ps1 -Action grant-permission -WorkDir C:\Work\forma-shop-work
 powershell -ExecutionPolicy Bypass -File scripts\shop-test.ps1 -Action revoke-permission -WorkDir C:\Work\forma-shop-work
 powershell -ExecutionPolicy Bypass -File scripts\shop-test.ps1 -Action cleanup -WorkDir C:\Work\forma-shop-work

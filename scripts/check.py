@@ -4,13 +4,17 @@ import hashlib
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from tooling import resolve_trusted_cli
+
 parser = argparse.ArgumentParser()
-parser.add_argument("--cli", default="forma")
+parser.add_argument("--cli", default=None, help="Explicit path to a trusted Framework 1.0.0 forma CLI binary")
 args = parser.parse_args()
-cli = Path(shutil.which(args.cli) or args.cli).resolve()
 root = Path(__file__).resolve().parents[1]
+cli = Path(resolve_trusted_cli(args.cli, root_dir=root))
 
 def run(folder, *args):
     return subprocess.check_output([str(cli), "--offline", *args], cwd=folder, text=True)

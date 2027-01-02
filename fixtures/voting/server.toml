@@ -20,7 +20,7 @@ maintenance = false
 
 [resources]
 start = ["demo.voting"]
-lockSha256 = "72a7267031e4ffa95bdbd52a952fb47d820d7fa3f8edc75834e20eca9ac5800a"
+lockSha256 = "5bac67bd6bfd277ff065d6a5179b6bfdd5357d656c6a5df69d6df32ad257ed39"
 
 [operator]
 network = "bf7dc0a25343cc7e896f9ae128ec1750394a78068b4e5d3f2caf7b97cda32964"
@@ -28,9 +28,9 @@ security = "e40f5f5f7d5a82035b96fb5c007c80ef683bcbdb6e7b489b680cacd62b7f1033"
 access = "84f1b6d29f32df6016085c1ad9c074bf961bd7a5b10dbb17570b93e030a68307"
 
 [operator.files]
-"config/demo.voting/defaults.json" = "3a9fd54e84d25a3def1bf6498f6a540964db2c931c6ab7c92e464fef33d866e7"
-"config/demo.voting/rules.json" = "9345cd74ac4415d416b1284b598ca9c20212652a58461f2f8918a2691b1e7e2a"
-"config/demo.voting/server.json" = "2d078168402e3f51a02236cfd3c4c36363cd0904d27959c4dd5125efe4ddfadb"
+"config/demo.voting/defaults.json" = "6624a65d2f59665da79f64c7fd099613a0accb82a6b4b53de706e83b89e0f29f"
+"config/demo.voting/rules.json" = "db4151d1637d414b786fecad2d6859b455a7d580221408b264f950140cca1a2f"
+"config/demo.voting/server.json" = "4722e3db65a23fd945f93cd05613842a832c8ec5f9a19a0d3decf05cc6ea31e7"
 
 [logging]
 level = "info"

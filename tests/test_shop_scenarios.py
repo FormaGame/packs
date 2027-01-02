@@ -187,15 +187,18 @@ class ShopScenariosUnitTests(unittest.TestCase):
 
     def test_ci_workflow_pins_framework_1_0_0_and_windows_artifact(self):
         wf = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
-        self.assertIn("9a7d51006c9116cee258798aea216a5222f86106", wf)
-        self.assertIn("bb54f37f85ad1ab985b7a8fd54aa7c9be1928ed6", wf)
+        self.assertIn("8075caae4b563fe430faa8125e1c69f4ba30e1fa", wf)
+        self.assertIn("428e49afaa91c4aca8e7aeafe2b2f513f767ea7c", wf)
         self.assertNotIn("bc795a7", wf)
+        self.assertNotIn("9a7d51006c9116cee258798aea216a5222f86106", wf)
         self.assertIn("ubuntu-24.04", wf)
         self.assertIn("windows-2025", wf)
         self.assertIn("name: forma-shop-test-1.0.0", wf)
         self.assertIn("name: forma-voting-test-1.0.0", wf)
+        self.assertIn("name: forma-recipes-1.0.0", wf)
         self.assertIn("shop-test.ps1", wf)
         self.assertIn("voting_fixture.py", wf)
+        self.assertIn("recipes.py", wf)
         self.assertIn("RUNNER_TEMP", wf)
         self.assertIn("-WorkDir", wf)
         self.assertIn("test_shop_test_ps1.ps1", wf)
@@ -229,6 +232,9 @@ class ShopScenariosUnitTests(unittest.TestCase):
         self.assertNotIn("return ,(", shop_ps)
         self.assertIn("demo.shop.view", shop_ps)
         self.assertIn("verify-offline", shop_ps)
+        self.assertIn("Resolve-TrustedFormaCli", shop_ps)
+        self.assertNotIn('[string]$Cli = "forma.exe"', shop_ps)
+        self.assertNotIn('[string]$Cli = "forma.exe"', run_ps)
 
         # Verify all required regression categories are present in tests/test_shop_test_ps1.ps1.
         for marker in (

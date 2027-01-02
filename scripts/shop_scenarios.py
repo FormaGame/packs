@@ -22,12 +22,15 @@ import tempfile
 import time
 import zipfile
 
-SDK_VERSION = "1.0.0"
-SDK_COMMIT = "bb54f37f85ad1ab985b7a8fd54aa7c9be1928ed6"
-SDK_DISTRIBUTION_COMMIT = "bb8ca98a30bea2b4b241f271c77630236acbd1c6"
-SDK_FINGERPRINT = "988ffbcdd1e26da08e65daed478978c9e800847100c18da7ac03aed13e4504ac"
-CLI_COMMIT = "9a7d51006c9116cee258798aea216a5222f86106"
-FORMA_COMMIT = "73a06c8bd0e6c5cbd504b2062c25f39e6c082c3c"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import tooling
+
+SDK_VERSION = tooling.SDK_VERSION
+SDK_COMMIT = tooling.SDK_COMMIT
+SDK_DISTRIBUTION_COMMIT = tooling.SDK_COMMIT
+SDK_FINGERPRINT = tooling.SDK_FINGERPRINT
+CLI_COMMIT = tooling.CLI_COMMIT
+FORMA_COMMIT = tooling.FORMA_COMMIT
 ARTIFACT_NAME = "forma-shop-test-1.0.0"
 PERMISSION_NAME = "demo.shop.view"
 PERMISSION_PATTERN = re.compile(r"^[a-z][a-z0-9_]*([.][a-z][a-z0-9_]*)*$")
@@ -145,11 +148,7 @@ def validate_permissions_doc(doc: dict) -> None:
 
 
 def resolve_cli(cli_arg: str) -> str:
-    found = shutil.which(cli_arg)
-    path = Path(found or cli_arg).resolve()
-    if not path.is_file():
-        raise SystemExit(f"Forma CLI executable not found: {cli_arg}")
-    return str(path)
+    return tooling.resolve_trusted_cli(cli_arg, root_dir=find_repo_root())
 
 
 def run_cli(cli: str, cwd: Path, *args: str, env_override: dict = None, expect_ok: bool = True) -> subprocess.CompletedProcess:
@@ -646,6 +645,7 @@ def build_windows_bundle(src: Path, cli: str, out_dir: Path, overwrite: bool = F
     scripts_out = out_dir / "scripts"
     scripts_out.mkdir()
     shutil.copyfile(Path(__file__).resolve(), scripts_out / "shop_scenarios.py")
+    shutil.copyfile(Path(__file__).resolve().with_name("tooling.py"), scripts_out / "tooling.py")
     for script_name in ("shop-test.ps1", "run_windows_scenarios.ps1"):
         ps1 = repo_root / "scripts" / script_name
         if ps1.is_file():
@@ -722,10 +722,10 @@ Get-Content checksums.sha256 | ForEach-Object {{
 }}
 Write-Host "All bundle checksums verified."
 ```
-3. Have the reviewed Forma `1.0.0` CLI (`forma.exe` from CLI artifact `forma-framework-1.0.0-win64-internal`) on `PATH` and register the reviewed packaged Forma Windows client (`{FORMA_COMMIT}`):
+3. Place the reviewed Forma `1.0.0` CLI (`forma.exe` from CLI artifact `forma-framework-1.0.0-win64-internal`) at an explicit trusted location (e.g. `C:\\FormaKit\\forma.exe`; all scripts refuse bare `forma.exe` from global `PATH`) and register the reviewed packaged Forma Windows client (`{FORMA_COMMIT}`):
 ```powershell
-forma.exe client register "C:\\Path\\To\\Packaged\\Windows"
-forma.exe client list
+C:\\FormaKit\\forma.exe client register "C:\\Path\\To\\Packaged\\Windows"
+C:\\FormaKit\\forma.exe client list
 ```
 4. Optional: if `lua.exe` (Lua 5.4) is installed, run the offline behavioral mock suite:
 ```powershell
@@ -735,7 +735,7 @@ lua.exe tests\\shop_behavior.lua
 ## Step 0 — Isolated Setup (No Mutation of Pristine Bundle or User Profile)
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action setup -WorkDir C:\\Work\\forma-shop-work -Cli forma.exe
+powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action setup -WorkDir C:\\Work\\forma-shop-work -Cli C:\\FormaKit\\forma.exe
 ```
 
 This creates an isolated working copy (`C:\\Work\\forma-shop-work\\experience`), an isolated operator permissions directory (`C:\\Work\\forma-shop-work\\operator`), and an isolated `FORMA_DATA_DIR` (`C:\\Work\\forma-shop-work\\forma-data`), then verifies `install --frozen`, `tree`, and `check --json`.
@@ -779,7 +779,7 @@ powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action grant-pe
 ## Step 3 — Price Change 10 -> 12
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action price-12 -WorkDir C:\\Work\\forma-shop-work -Cli forma.exe
+powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action price-12 -WorkDir C:\\Work\\forma-shop-work -Cli C:\\FormaKit\\forma.exe
 ```
 
 Reload `demo.catalog` (pass `-SkipCliSync` when `forma dev` is watching live), then run `/quote cap` and `/quote boots`:
@@ -789,7 +789,7 @@ Reload `demo.catalog` (pass `-SkipCliSync` when `forma dev` is watching live), t
 ## Step 4 — Deliberate Startup Failure (Retains Previous Working Implementation)
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action startup-failure -WorkDir C:\\Work\\forma-shop-work -Cli forma.exe
+powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action startup-failure -WorkDir C:\\Work\\forma-shop-work -Cli C:\\FormaKit\\forma.exe
 ```
 
 - **During live reload:** Reload fails with `Intentional catalog startup failure`; atomic rollback retains the prior working generation (price `12`). Running `/quote cap` still returns `Quote: cap costs 12`.
@@ -798,7 +798,7 @@ powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action startup-
 ## Step 5 — Correction to 14
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action price-14 -WorkDir C:\\Work\\forma-shop-work -Cli forma.exe
+powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action price-14 -WorkDir C:\\Work\\forma-shop-work -Cli C:\\FormaKit\\forma.exe
 ```
 
 Reload `demo.catalog` and run `/quote cap`:
@@ -809,7 +809,7 @@ Reload `demo.catalog` and run `/quote cap`:
 ## Step 6 — Two Rapid Edits (15 -> 16) · One Command, One Response, One Expiration
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action rapid-edits -WorkDir C:\\Work\\forma-shop-work -Cli forma.exe -DelayMs 25
+powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action rapid-edits -WorkDir C:\\Work\\forma-shop-work -Cli C:\\FormaKit\\forma.exe -DelayMs 25
 ```
 
 After reload settles, run `/quote cap` **once** and wait 2 seconds:
@@ -821,7 +821,7 @@ After reload settles, run `/quote cap` **once** and wait 2 seconds:
 ## Step 7 — Dependency Removal
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action remove-dependency -WorkDir C:\\Work\\forma-shop-work -Cli forma.exe -Mode edge
+powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action remove-dependency -WorkDir C:\\Work\\forma-shop-work -Cli C:\\FormaKit\\forma.exe -Mode edge
 ```
 
 Reload or relaunch `experience`, then run `/quote cap`:
@@ -832,7 +832,7 @@ Reload or relaunch `experience`, then run `/quote cap`:
 
 Restore baseline (`demo.catalog` dependency restored, price 10), then revoke the isolated test permission:
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action reset -WorkDir C:\\Work\\forma-shop-work -Cli forma.exe
+powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action reset -WorkDir C:\\Work\\forma-shop-work -Cli C:\\FormaKit\\forma.exe
 powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action revoke-permission -WorkDir C:\\Work\\forma-shop-work
 ```
 
@@ -850,19 +850,19 @@ Run `/quote cap`:
    - Expected post-stop expiration logs after waiting 2 seconds: **0** (timer cancelled cleanly in `OnStop`).
 3. Remove isolated test permissions and clean up the working directory:
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action cleanup -WorkDir C:\\Work\\forma-shop-work -Cli forma.exe -RemoveWorkDir
+powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action cleanup -WorkDir C:\\Work\\forma-shop-work -Cli C:\\FormaKit\\forma.exe -RemoveWorkDir
 ```
 
 ## Guided Interactive PowerShell Driver
 
 Step through all scenarios interactively with:
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\\run_windows_scenarios.ps1 -Cli forma.exe -WorkDir C:\\Work\\forma-shop-work
+powershell -ExecutionPolicy Bypass -File scripts\\run_windows_scenarios.ps1 -Cli C:\\FormaKit\\forma.exe -WorkDir C:\\Work\\forma-shop-work
 ```
 
 Or run the automated offline-only verification of all PowerShell mutations without launching Unreal:
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action verify-offline -Cli forma.exe
+powershell -ExecutionPolicy Bypass -File scripts\\shop-test.ps1 -Action verify-offline -Cli C:\\FormaKit\\forma.exe
 ```
 """
 
@@ -1125,14 +1125,14 @@ def build_parser() -> argparse.ArgumentParser:
     td.set_defaults(func=cmd_teardown)
 
     pkg = sub.add_parser("package", help="Build a single portable Windows handoff folder (and optional zip)")
-    pkg.add_argument("--cli", default="forma")
+    pkg.add_argument("--cli", default=None)
     pkg.add_argument("--output", required=True)
     pkg.add_argument("--zip")
     pkg.add_argument("--overwrite", action="store_true")
     pkg.set_defaults(func=cmd_package)
 
     va = sub.add_parser("verify-all", help="Run full offline verification of packages, lock, relocation, and all scenarios")
-    va.add_argument("--cli", default="forma")
+    va.add_argument("--cli", default=None)
     va.add_argument("--sdk")
     va.set_defaults(func=cmd_verify_all)
 

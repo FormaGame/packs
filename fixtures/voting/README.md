@@ -1,7 +1,7 @@
 # Forma Multiplayer Voting Experience (`demo.voting`)
 
-> **Local Framework 1.0.0 multiplayer test experience — NOT a published official `forma.*` pack.**
-> Built strictly against Forma Framework `1.0.0` (canonical SDK fingerprint `988ffbcdd1e26da08e65daed478978c9e800847100c18da7ac03aed13e4504ac`, SDK `bb54f37f85ad1ab985b7a8fd54aa7c9be1928ed6`, CLI `9a7d51006c9116cee258798aea216a5222f86106`, Unreal runtime baseline `73a06c8bd0e6c5cbd504b2062c25f39e6c082c3c`). Uses **only** bindings verified as implemented in `FormaGame/forma` `Docs/RuntimeCoverage.md`.
+> **Local Framework 1.0.0 multiplayer test experience — also referenced by official recipe `recipes/forma.voting/`.**
+> Built strictly against Forma Framework `1.0.0` (09D canonical SDK fingerprint `9e61eba9e25d79c743fd0e36f8ee3e64a504a254502be7f50c47404893e93bb5`, SDK `428e49afaa91c4aca8e7aeafe2b2f513f767ea7c`, CLI 09B committed baseline `8075caae4b563fe430faa8125e1c69f4ba30e1fa` / pending 09E for 09D compatibility, Unreal 09C receipt baseline `0e25df4cab87d5205506eb9292004e5dfbb5f747`). Uses **only** bindings verified as implemented in `FormaGame/forma` `Docs/RuntimeCoverage.md`.
 
 ## What This Resource Demonstrates
 
@@ -101,33 +101,33 @@ python3 scripts/voting_fixture.py package --cli /path/to/forma --output dist/for
 
 ## Windows Dedicated Server Testing Procedure (For Real Unreal Verification)
 
-Run on Windows with the packaged Forma `1.0.0` dedicated server (`08BD` / `73a06c8`), two packaged Forma game clients, and CLI `9a7d510` (`forma.exe`):
+Run on Windows with the packaged Forma `1.0.0` dedicated server (`09C` / `23373c3`), two packaged Forma game clients, and an **explicit trusted Framework 1.0.0 CLI executable path** (never bare `forma.exe` from global `PATH`):
 
 1. **Prepare an isolated private server profile** (never inside the server install directory or `%LOCALAPPDATA%`):
    ```powershell
-   powershell -ExecutionPolicy Bypass -File scripts\voting-server-setup.ps1 -Action setup -ProfileDir C:\FormaTest\voting -Cli forma.exe
+   powershell -ExecutionPolicy Bypass -File scripts\voting-server-setup.ps1 -Action setup -ProfileDir C:\FormaTest\voting -Cli C:\FormaKit\forma.exe
    ```
    Optional: to grant a specific test player UUID `voting.admin` for step 10 (`/vote reset`), pass `-AdminPlayerId <lowercase-uuid>` (the script updates `operator\access.json` and re-seals `server.toml` atomically):
    ```powershell
-   powershell -ExecutionPolicy Bypass -File scripts\voting-server-setup.ps1 -Action grant-admin -ProfileDir C:\FormaTest\voting -AdminPlayerId 00000000-0000-4000-8000-000000000001 -Cli forma.exe
+   powershell -ExecutionPolicy Bypass -File scripts\voting-server-setup.ps1 -Action grant-admin -ProfileDir C:\FormaTest\voting -AdminPlayerId 00000000-0000-4000-8000-000000000001 -Cli C:\FormaKit\forma.exe
    ```
 2. **Validate the sealed profile offline:**
    ```powershell
    cd C:\FormaTest\voting
-   forma.exe --offline server validate --json
+   C:\FormaKit\forma.exe --offline server validate --json
    ```
 3. **Activate an approved dedicated server build (if not already installed in this profile) and start via the CLI** (run from inside `C:\FormaTest\voting`, or pass `--profile voting` if registered):
    ```powershell
    cd C:\FormaTest\voting
-   forma.exe --offline server install --artifact <path-to-server-artifact-dir> --public-key <base64-pubkey> --manifest-sha256 <sha256>
-   forma.exe server start
+   C:\FormaKit\forma.exe --offline server install --artifact <path-to-server-artifact-dir> --public-key <base64-pubkey> --manifest-sha256 <sha256>
+   C:\FormaKit\forma.exe server start
    ```
    In a second terminal inside `C:\FormaTest\voting`, inspect status and loaded resources:
    ```powershell
    cd C:\FormaTest\voting
-   forma.exe server status --json
-   forma.exe server resources list --json
-   forma.exe server players --json
+   C:\FormaKit\forma.exe server status --json
+   C:\FormaKit\forma.exe server resources list --json
+   C:\FormaKit\forma.exe server players --json
    ```
 4. **Launch two clients** with separate saved folders (`-FormaSaved=C:\FormaTest\playerA`, `-FormaSaved=C:\FormaTest\playerB`) and the matching installed client experience (`-FormaExperience=C:\FormaTest\voting\experience`, approved in Developer Mode for Shipping).
 5. **Execute the 11-step multiplayer scenario** (exact expected outputs in `expected-messages.json`):
@@ -145,7 +145,7 @@ Run on Windows with the packaged Forma `1.0.0` dedicated server (`08BD` / `73a06
 6. **Stop cleanly & tear down:**
    ```powershell
    cd C:\FormaTest\voting
-   forma.exe server stop
+   C:\FormaKit\forma.exe server stop
    cd ..
    powershell -ExecutionPolicy Bypass -File scripts\voting-server-setup.ps1 -Action cleanup -ProfileDir C:\FormaTest\voting -RemoveProfileDir
    ```

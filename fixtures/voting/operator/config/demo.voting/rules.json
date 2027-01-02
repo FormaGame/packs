@@ -1,29 +1,47 @@
 {
-  "version": 1,
   "rules": {
-    "voting.question": {
-      "kind": "string",
-      "visibility": "public",
-      "fallback": "What should the next activity be?"
+    "voting.allow_tie_close": {
+      "kind": "boolean",
+      "required": false,
+      "visibility": "public"
     },
-    "voting.option1": {
-      "kind": "string",
-      "visibility": "public",
-      "fallback": "Street racing"
-    },
-    "voting.option2": {
-      "kind": "string",
-      "visibility": "public",
-      "fallback": "Exploration"
-    },
-    "voting.option3": {
-      "kind": "string",
-      "visibility": "public",
-      "fallback": "Free roam"
+    "voting.announce_peer_events": {
+      "kind": "boolean",
+      "required": false,
+      "visibility": "server"
     },
     "voting.audit_tag": {
       "kind": "string",
+      "required": false,
       "visibility": "server"
+    },
+    "voting.min_votes_to_close": {
+      "kind": "integer",
+      "max": 128,
+      "min": 0,
+      "required": false,
+      "visibility": "public"
+    },
+    "voting.option1": {
+      "kind": "string",
+      "required": true,
+      "visibility": "public"
+    },
+    "voting.option2": {
+      "kind": "string",
+      "required": true,
+      "visibility": "public"
+    },
+    "voting.option3": {
+      "kind": "string",
+      "required": true,
+      "visibility": "public"
+    },
+    "voting.question": {
+      "kind": "string",
+      "required": true,
+      "visibility": "public"
     }
-  }
+  },
+  "version": 1
 }

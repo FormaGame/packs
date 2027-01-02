@@ -1,0 +1,129 @@
+{
+  "fields": [
+    {
+      "apply": "reload",
+      "default": "What should the next activity be?",
+      "description": "Prompt displayed to players when listing or casting votes.",
+      "group": "prompt",
+      "key": "voting.question",
+      "kind": "string",
+      "label": "Voting question",
+      "maxLength": 128,
+      "minLength": 1,
+      "order": 10,
+      "required": true,
+      "visibility": "public"
+    },
+    {
+      "apply": "reload",
+      "default": "Street racing",
+      "description": "Label for option 1 (/vote 1).",
+      "group": "prompt",
+      "key": "voting.option1",
+      "kind": "string",
+      "label": "Option 1",
+      "maxLength": 128,
+      "minLength": 1,
+      "order": 20,
+      "required": true,
+      "visibility": "public"
+    },
+    {
+      "apply": "reload",
+      "default": "Exploration",
+      "description": "Label for option 2 (/vote 2).",
+      "group": "prompt",
+      "key": "voting.option2",
+      "kind": "string",
+      "label": "Option 2",
+      "maxLength": 128,
+      "minLength": 1,
+      "order": 30,
+      "required": true,
+      "visibility": "public"
+    },
+    {
+      "apply": "reload",
+      "default": "Free roam",
+      "description": "Label for option 3 (/vote 3).",
+      "group": "prompt",
+      "key": "voting.option3",
+      "kind": "string",
+      "label": "Option 3",
+      "maxLength": 128,
+      "minLength": 1,
+      "order": 40,
+      "required": true,
+      "visibility": "public"
+    },
+    {
+      "apply": "reload",
+      "default": 0,
+      "description": "Minimum total votes required before an operator may close the active round (0 allows closing at any time).",
+      "group": "behavior",
+      "key": "voting.min_votes_to_close",
+      "kind": "integer",
+      "label": "Minimum votes to close",
+      "max": 128,
+      "min": 0,
+      "order": 10,
+      "required": false,
+      "visibility": "public"
+    },
+    {
+      "apply": "reload",
+      "default": true,
+      "description": "Allow an operator to close a round when the leading options are tied.",
+      "group": "behavior",
+      "key": "voting.allow_tie_close",
+      "kind": "boolean",
+      "label": "Allow closing on tie",
+      "order": 20,
+      "required": false,
+      "visibility": "public"
+    },
+    {
+      "apply": "reload",
+      "default": true,
+      "description": "Log anonymized peer connect and disconnect events in server logs.",
+      "group": "server",
+      "key": "voting.announce_peer_events",
+      "kind": "boolean",
+      "label": "Log peer presence events",
+      "order": 10,
+      "required": false,
+      "visibility": "server"
+    },
+    {
+      "apply": "restart",
+      "default": "demo-voting-server-only-config",
+      "description": "Server-only audit tag stored in server-private state (never replicated to clients; requires server restart).",
+      "group": "server",
+      "key": "voting.audit_tag",
+      "kind": "string",
+      "label": "Server audit tag",
+      "maxLength": 64,
+      "minLength": 1,
+      "order": 20,
+      "required": false,
+      "visibility": "server"
+    }
+  ],
+  "groups": {
+    "behavior": {
+      "label": "Voting Behavior",
+      "order": 20
+    },
+    "prompt": {
+      "label": "Question & Options",
+      "order": 10
+    },
+    "server": {
+      "label": "Server Audit & Logging",
+      "order": 30
+    }
+  },
+  "id": "demo.voting",
+  "schema": 1,
+  "version": 1
+}

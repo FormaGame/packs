@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $false)]
-    [string]$Cli = "forma.exe",
+    [string]$Cli = "",
 
     [Parameter(Mandatory = $false)]
     [string]$WorkDir = "",

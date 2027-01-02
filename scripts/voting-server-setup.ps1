@@ -17,7 +17,7 @@ param(
     [string]$ProfileDir,
 
     [Parameter(Mandatory = $false)]
-    [string]$Cli = "forma.exe",
+    [string]$Cli = "",
 
     [Parameter(Mandatory = $false)]
     [string]$AdminPlayerId = "",
@@ -301,11 +301,65 @@ function Assert-PrivateProfileAcl([string]$DirPath) {
     }
 }
 
+function Resolve-TrustedFormaCli([string]$CliArg) {
+    $candidate = ""
+    if (-not [string]::IsNullOrWhiteSpace($CliArg)) {
+        $trimmed = $CliArg.Trim()
+        if ($trimmed -notmatch '[\\/]' -and $trimmed -notmatch '^[A-Za-z]:') {
+            $colocated = Join-Path $RootDir $trimmed
+            if (Test-Path -LiteralPath $colocated -PathType Leaf) {
+                $candidate = (Resolve-Path -LiteralPath $colocated).Path
+            } else {
+                throw "Refusing bare CLI name '$trimmed' from global PATH (09C P1). Pass an explicit Framework 1.0.0 executable path via -Cli or set FORMA_CLI."
+            }
+        } else {
+            if (-not (Test-Path -LiteralPath $trimmed -PathType Leaf)) {
+                throw "Trusted Forma CLI executable not found: $trimmed"
+            }
+            $candidate = (Resolve-Path -LiteralPath $trimmed).Path
+        }
+    } elseif (-not [string]::IsNullOrWhiteSpace($env:FORMA_CLI)) {
+        $envTrim = $env:FORMA_CLI.Trim()
+        if ($envTrim -notmatch '[\\/]' -and $envTrim -notmatch '^[A-Za-z]:') {
+            throw "Refusing bare FORMA_CLI value '$envTrim'; set FORMA_CLI to an explicit executable path."
+        }
+        if (-not (Test-Path -LiteralPath $envTrim -PathType Leaf)) {
+            throw "FORMA_CLI executable not found: $envTrim"
+        }
+        $candidate = (Resolve-Path -LiteralPath $envTrim).Path
+    } else {
+        foreach ($rel in @("forma.exe", "forma", ".cli\target\release\forma.exe", ".cli\target\debug\forma.exe")) {
+            $probe = Join-Path $RootDir $rel
+            if (Test-Path -LiteralPath $probe -PathType Leaf) {
+                $candidate = (Resolve-Path -LiteralPath $probe).Path
+                break
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($candidate)) {
+            throw "No explicit trusted Forma 1.0.0 CLI executable found (global PATH lookup is disabled). Pass -Cli <full-path-to-forma.exe> or set FORMA_CLI."
+        }
+    }
+    $verOut = (& $candidate --version 2>&1) -join " "
+    if ($LASTEXITCODE -ne 0 -or $verOut.Trim() -notmatch '^forma\s+1\.0\.0(\s|$)') {
+        throw "Refusing incompatible Forma CLI '$candidate': expected 'forma 1.0.0', got '$($verOut.Trim())'."
+    }
+    return $candidate
+}
+
+$script:ResolvedCli = $null
+function Get-TrustedFormaCli {
+    if ([string]::IsNullOrWhiteSpace($script:ResolvedCli)) {
+        $script:ResolvedCli = Resolve-TrustedFormaCli $Cli
+    }
+    return $script:ResolvedCli
+}
+
 function Invoke-ServerValidate([string]$DirPath) {
+    $trustedCli = Get-TrustedFormaCli
     Assert-PrivateProfileAcl $DirPath
     Push-Location -LiteralPath $DirPath
     try {
-        $raw = & $Cli --offline server validate --json
+        $raw = & $trustedCli --offline server validate --json
         $code = $LASTEXITCODE
         $parsed = $null
         try { $parsed = ($raw -join "`n") | ConvertFrom-Json } catch { $parsed = $null }
@@ -371,11 +425,12 @@ switch ($Action) {
         }
         $expDir = Join-Path $FullProfile "experience"
         if (-not (Test-Path -LiteralPath (Join-Path $expDir "forma.lock"))) {
+            $trustedCli = Get-TrustedFormaCli
             Push-Location -LiteralPath $expDir
             try {
-                & $Cli --offline install
+                & $trustedCli --offline install
                 if ($LASTEXITCODE -ne 0) { throw "forma install failed" }
-                & $Cli --offline install --frozen
+                & $trustedCli --offline install --frozen
                 if ($LASTEXITCODE -ne 0) { throw "forma install --frozen failed" }
             } finally { Pop-Location }
         }

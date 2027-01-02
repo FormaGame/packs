@@ -1,11 +1,13 @@
 {
-  "version": 1,
   "values": {
     "voting": {
-      "question": "What should the next activity be?",
+      "allow_tie_close": true,
+      "min_votes_to_close": 0,
       "option1": "Street racing",
       "option2": "Exploration",
-      "option3": "Free roam"
+      "option3": "Free roam",
+      "question": "What should the next activity be?"
     }
-  }
+  },
+  "version": 1
 }

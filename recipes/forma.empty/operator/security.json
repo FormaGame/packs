@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "profile": "strict",
+  "deny": [],
+  "session": {
+    "frameUs": 6000
+  },
+  "resources": {
+    "forma.empty": {
+      "standalone": {
+        "allow": [
+          "log",
+          "resources",
+          "runtime.read"
+        ]
+      },
+      "client": {
+        "allow": [
+          "log",
+          "resources"
+        ]
+      },
+      "server": {
+        "allow": [
+          "log",
+          "resources",
+          "runtime.read"
+        ]
+      }
+    }
+  }
+}
